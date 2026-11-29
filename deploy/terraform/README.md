@@ -1,16 +1,21 @@
 # Terraform (owner: Kanad)
 
-Target layout — to be built in Week 3:
+The whole AWS stack. How to deploy, run experiments and tear down: [docs/aws.md](../../docs/aws.md).
 
-| File            | Resources                                                  |
-|-----------------|------------------------------------------------------------|
-| `main.tf`       | provider, backend, common tags                             |
-| `network.tf`    | VPC, public/private subnets, security groups               |
-| `ecr.tf`        | ECR repos for `gateway` and `mockllm`                      |
-| `ecs.tf`        | ECS cluster, Fargate services/tasks, autoscaling policies  |
-| `alb.tf`        | ALB, target group, health check on `/healthz`              |
-| `redis.tf`      | ElastiCache Redis                                          |
-| `queue.tf`      | SQS (if we pick SQS over Redis Streams)                    |
-| `monitoring.tf` | CloudWatch log groups, billing alarm                       |
+| File              | Resources                                                                 |
+|-------------------|---------------------------------------------------------------------------|
+| `main.tf`         | provider, common tags, availability zones                                 |
+| `variables.tf`    | every setting; copy `terraform.tfvars.example` to `terraform.tfvars`      |
+| `network.tf`      | VPC, 2 public subnets, internet gateway, security groups (no NAT)         |
+| `ecr.tf`          | ECR repos for `gateway` and `mockllm`                                     |
+| `ecs.tf`          | ECS cluster, gateway and mock LLM services (tasks use the existing `LabRole`) |
+| `redis.tf`        | Redis as one Fargate task (default) or ElastiCache (`redis_mode`)         |
+| `alb.tf`          | public ALB → gateway (`/healthz` check); internal NLB → mock and Redis    |
+| `autoscaling.tf`  | target tracking on the gateway service (off by default)                   |
+| `monitoring.tf`   | CloudWatch log groups                                                     |
+| `outputs.tf`      | ALB URL, cluster and service names, ECR URLs                              |
 
-Cost rules: smallest task sizes, **`terraform destroy` after every session**, billing alert on.
+No SQS: the overflow queue uses Redis Streams. No billing alarm: Learner Lab has
+no billing access, so check "Used $X" on the Learner Lab page instead.
+
+Cost rules: smallest task sizes, **`terraform destroy` after every session**.
