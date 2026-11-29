@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars (git-ignored) and edit. Never put credentials here.
+region  = "us-east-1"
+project = "llm-gateway"
+
+# Who can reach the load balancer.
+alb_allowed_cidrs = ["0.0.0.0/0"]
+
+# Your IP (curl -s https://checkip.amazonaws.com), so experiment scripts can read
+# each gateway task's /metrics directly. Leave empty to allow only the ALB.
+metrics_allowed_cidrs = []
+
+gateway_desired_count = 2

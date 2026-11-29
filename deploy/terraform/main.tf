@@ -5,19 +5,19 @@ terraform {
   }
 }
 
+# Credentials come from ~/.aws/credentials (Learner Lab session), never from this repo.
 provider "aws" {
   region = var.region
   default_tags {
-    tags = { Project = "llm-gateway", Course = "CS6650" }
+    tags = { Project = var.project, Course = "CS6650" }
   }
 }
 
-variable "region" {
-  type    = string
-  default = "us-west-2"
+data "aws_availability_zones" "available" {
+  state = "available"
 }
 
-variable "gateway_desired_count" {
-  type    = number
-  default = 2
+locals {
+  name = var.project
+  azs  = slice(data.aws_availability_zones.available.names, 0, 2)
 }
