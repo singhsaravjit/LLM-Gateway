@@ -12,6 +12,13 @@ metrics_allowed_cidrs = []
 gateway_desired_count = 2
 image_tag             = "latest"
 
+# Autoscaling (off = fixed gateway_desired_count, what Experiments 1-6 need).
+enable_autoscaling  = false
+autoscaling_min     = 1
+autoscaling_max     = 8
+scaling_metric      = "requests" # or "cpu"
+requests_per_target = 3000       # per task per minute (= 50 rps)
+
 # "ecs" (Redis as a Fargate task) or "elasticache".
 redis_mode = "ecs"
 

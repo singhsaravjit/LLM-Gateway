@@ -109,3 +109,56 @@ variable "log_retention_days" {
   type        = number
   default     = 3
 }
+
+# --- Gateway autoscaling -------------------------------------------------------
+# Off by default: Experiments 1-6 need a fixed number of gateway nodes
+# (gateway_desired_count). Turn it on for Experiment 7 and the demo.
+
+variable "enable_autoscaling" {
+  type    = bool
+  default = false
+}
+
+variable "autoscaling_min" {
+  type    = number
+  default = 1
+}
+
+variable "autoscaling_max" {
+  type    = number
+  default = 8
+}
+
+variable "scaling_metric" {
+  description = "requests = ALB requests per gateway task (default), cpu = average CPU of the gateway service."
+  type        = string
+  default     = "requests"
+  validation {
+    condition     = contains(["requests", "cpu"], var.scaling_metric)
+    error_message = "scaling_metric must be \"requests\" or \"cpu\"."
+  }
+}
+
+variable "requests_per_target" {
+  description = "Target for scaling_metric = requests: ALB requests per gateway task per MINUTE (3000 = 50 rps per task)."
+  type        = number
+  default     = 3000
+}
+
+variable "cpu_target" {
+  description = "Target average CPU % for scaling_metric = cpu."
+  type        = number
+  default     = 60
+}
+
+variable "scale_out_cooldown" {
+  description = "Seconds after a scale-out before another scale-out."
+  type        = number
+  default     = 60
+}
+
+variable "scale_in_cooldown" {
+  description = "Seconds after a scale-in before another scale-in."
+  type        = number
+  default     = 120
+}
