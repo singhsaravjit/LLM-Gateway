@@ -52,14 +52,25 @@ variable "gateway_memory" {
 }
 
 variable "mock_cpu" {
-  description = "Bigger than the gateway on purpose: there is only one mock task, and it must not become the bottleneck when many gateways call it."
+  description = "Enough for Experiments 1-6 (<= ~150 rps). Raise to 1024 for Experiment 7: there is only one mock task, and it must not become the bottleneck when many gateways call it."
   type        = number
-  default     = 1024
+  default     = 256
 }
 
 variable "mock_memory" {
   type    = number
-  default = 2048
+  default = 512
+}
+
+variable "redis_cpu" {
+  description = "Only used with redis_mode = \"ecs\". Redis is single-threaded; raise to 1024 for Experiment 7."
+  type        = number
+  default     = 256
+}
+
+variable "redis_memory" {
+  type    = number
+  default = 512
 }
 
 # --- Redis -------------------------------------------------------------------

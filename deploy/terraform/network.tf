@@ -38,8 +38,15 @@ resource "aws_route_table_association" "public" {
 }
 
 # --- Security groups ----------------------------------------------------------
-# internet -> ALB :80 -> gateway :8080 -> mock :9000 and Redis :6379.
+# internet -> ALB :80 -> gateway :8080 -> internal NLB -> mock :9000 and Redis :6379.
+# (With ElastiCache, the gateway reaches Redis directly.)
 # Every group allows all outbound traffic (image pulls, logs, calls between services).
+
+resource "aws_security_group" "nlb" {
+  name        = "${local.name}-nlb"
+  description = "Internal NLB: mock and Redis ports, only from gateway tasks"
+  vpc_id      = aws_vpc.main.id
+}
 
 resource "aws_security_group" "alb" {
   name        = "${local.name}-alb"
@@ -91,14 +98,34 @@ resource "aws_vpc_security_group_ingress_rule" "gateway_metrics" {
   to_port           = 8080
 }
 
-resource "aws_vpc_security_group_ingress_rule" "mock_from_gateway" {
-  security_group_id            = aws_security_group.mock.id
+resource "aws_vpc_security_group_ingress_rule" "nlb_from_gateway" {
+  for_each                     = toset(["9000", "6379"])
+  security_group_id            = aws_security_group.nlb.id
   referenced_security_group_id = aws_security_group.gateway.id
+  ip_protocol                  = "tcp"
+  from_port                    = tonumber(each.value)
+  to_port                      = tonumber(each.value)
+}
+
+# The NLB forwards traffic (and sends health checks) from its own IPs, so the
+# mock and Redis accept the NLB's security group rather than the gateway's.
+resource "aws_vpc_security_group_ingress_rule" "mock_from_nlb" {
+  security_group_id            = aws_security_group.mock.id
+  referenced_security_group_id = aws_security_group.nlb.id
   ip_protocol                  = "tcp"
   from_port                    = 9000
   to_port                      = 9000
 }
 
+resource "aws_vpc_security_group_ingress_rule" "redis_from_nlb" {
+  security_group_id            = aws_security_group.redis.id
+  referenced_security_group_id = aws_security_group.nlb.id
+  ip_protocol                  = "tcp"
+  from_port                    = 6379
+  to_port                      = 6379
+}
+
+# Used by the ElastiCache option, where there is no NLB in between.
 resource "aws_vpc_security_group_ingress_rule" "redis_from_gateway" {
   security_group_id            = aws_security_group.redis.id
   referenced_security_group_id = aws_security_group.gateway.id
@@ -110,6 +137,7 @@ resource "aws_vpc_security_group_ingress_rule" "redis_from_gateway" {
 resource "aws_vpc_security_group_egress_rule" "all" {
   for_each = {
     alb     = aws_security_group.alb.id
+    nlb     = aws_security_group.nlb.id
     gateway = aws_security_group.gateway.id
     mock    = aws_security_group.mock.id
     redis   = aws_security_group.redis.id

@@ -10,31 +10,13 @@ resource "aws_ecs_cluster" "main" {
   name = local.name
 }
 
-# Private DNS inside the VPC so the gateway can find the mock and Redis by
-# name (mockllm.llm-gateway.local, redis.llm-gateway.local). ECS keeps the
-# records pointed at the current task's IP when a task is replaced.
-resource "aws_service_discovery_private_dns_namespace" "main" {
-  name = "${local.name}.local"
-  vpc  = aws_vpc.main.id
-}
-
-resource "aws_service_discovery_service" "app" {
-  for_each = toset(var.redis_mode == "ecs" ? ["mockllm", "redis"] : ["mockllm"])
-  name     = each.key
-  dns_config {
-    namespace_id   = aws_service_discovery_private_dns_namespace.main.id
-    routing_policy = "MULTIVALUE"
-    dns_records {
-      type = "A"
-      ttl  = 10
-    }
-  }
-}
-
+# The gateway reaches the mock and Redis through the internal NLB (alb.tf),
+# whose DNS name never changes even when those tasks are replaced. (Cloud Map
+# service discovery would be simpler, but Learner Lab blocks it.)
 locals {
-  mock_host = "mockllm.${aws_service_discovery_private_dns_namespace.main.name}"
+  mock_host = aws_lb.internal.dns_name
   redis_addr = (var.redis_mode == "ecs"
-    ? "redis.${aws_service_discovery_private_dns_namespace.main.name}:6379"
+    ? "${aws_lb.internal.dns_name}:6379"
   : "${aws_elasticache_cluster.redis[0].cache_nodes[0].address}:6379")
 
   # Same defaults as docker-compose.yml, so local and AWS runs are comparable.
@@ -158,7 +140,10 @@ resource "aws_ecs_service" "mockllm" {
     security_groups  = [aws_security_group.mock.id]
     assign_public_ip = true
   }
-  service_registries {
-    registry_arn = aws_service_discovery_service.app["mockllm"].arn
+  load_balancer {
+    target_group_arn = aws_lb_target_group.internal["mockllm"].arn
+    container_name   = "mockllm"
+    container_port   = 9000
   }
+  depends_on = [aws_lb_listener.internal]
 }

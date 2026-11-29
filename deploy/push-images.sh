@@ -27,8 +27,15 @@ for app in gateway mockllm; do
   repo="$(echo "$repos" | python3 -c "import json,sys; print(json.load(sys.stdin)['$app'])")"
   echo "== building $app ($repo:$TAG, :$SHA)"
   docker build --platform linux/amd64 --build-arg APP="$app" -t "$repo:$TAG" -t "$repo:$SHA" "$ROOT"
-  docker push "$repo:$TAG"
-  docker push "$repo:$SHA"
+  for tag in "$TAG" "$SHA"; do
+    # ECR uploads occasionally drop with "EOF"; a retry almost always works.
+    for attempt in 1 2 3; do
+      docker push "$repo:$tag" && break
+      [ "$attempt" = 3 ] && exit 1
+      echo "push failed, retrying ($attempt/3)"
+      sleep 5
+    done
+  done
 done
 
 if [ "${REDEPLOY:-0}" = 1 ]; then

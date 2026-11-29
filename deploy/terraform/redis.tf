@@ -1,8 +1,8 @@
 # Redis holds all shared state (cache, rate-limit buckets, budgets, queue).
 # Two options, picked with var.redis_mode:
-#   ecs          one Fargate task running redis:7 (default; always available in Learner Lab)
-#   elasticache  one managed ElastiCache node (closer to production, if Learner Lab allows it)
-# Either way only the gateway security group can reach port 6379.
+#   ecs          one Fargate task running redis:7 behind the internal NLB (default)
+#   elasticache  one managed ElastiCache node with its own endpoint (if Learner Lab allows it)
+# Either way only gateway tasks (directly or through the NLB) can reach port 6379.
 
 # --- Option 1: Redis on ECS ------------------------------------------------------
 
@@ -11,8 +11,8 @@ resource "aws_ecs_task_definition" "redis" {
   family                   = "${local.name}-redis"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 512
-  memory                   = 1024
+  cpu                      = var.redis_cpu
+  memory                   = var.redis_memory
   execution_role_arn       = data.aws_iam_role.lab.arn
   task_role_arn            = data.aws_iam_role.lab.arn
   runtime_platform {
@@ -45,9 +45,12 @@ resource "aws_ecs_service" "redis" {
     security_groups  = [aws_security_group.redis.id]
     assign_public_ip = true # to pull the image
   }
-  service_registries {
-    registry_arn = aws_service_discovery_service.app["redis"].arn
+  load_balancer {
+    target_group_arn = aws_lb_target_group.internal["redis"].arn
+    container_name   = "redis"
+    container_port   = 6379
   }
+  depends_on = [aws_lb_listener.internal]
 }
 
 # --- Option 2: ElastiCache ---------------------------------------------------------
