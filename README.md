@@ -29,6 +29,8 @@ make load          # Locust UI on :8089
 make down
 ```
 
+**AWS** (ECS Fargate + ALB, Terraform): see [docs/aws.md](docs/aws.md).
+
 ## Repo layout
 
 | Path | What | Owner |
