@@ -10,3 +10,18 @@ alb_allowed_cidrs = ["0.0.0.0/0"]
 metrics_allowed_cidrs = []
 
 gateway_desired_count = 2
+image_tag             = "latest"
+
+# "ecs" (Redis as a Fargate task) or "elasticache".
+redis_mode = "ecs"
+
+# Per-experiment settings: any env var the binaries read (see docs/api.md).
+# Unset ones keep the docker-compose.yml defaults.
+gateway_env = {
+  # CACHE_COALESCE = "redis"   # Experiment 2
+  # QUEUE_ENABLED  = "false"   # Experiment 5 baseline
+}
+mock_env = {
+  # LATENCY_MS_MEAN = "50"
+  # RATE_LIMIT_RPS  = "0"
+}

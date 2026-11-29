@@ -28,6 +28,73 @@ variable "metrics_allowed_cidrs" {
 }
 
 variable "gateway_desired_count" {
+  description = "Number of gateway tasks."
+  type        = number
+  default     = 2
+}
+
+variable "image_tag" {
+  description = "Tag of the gateway and mockllm images in ECR (pushed by the push script)."
+  type        = string
+  default     = "latest"
+}
+
+# --- Task sizes (Fargate: cpu 256 = 0.25 vCPU, memory in MiB) ---------------
+
+variable "gateway_cpu" {
   type    = number
-  default = 2
+  default = 256
+}
+
+variable "gateway_memory" {
+  type    = number
+  default = 512
+}
+
+variable "mock_cpu" {
+  description = "Bigger than the gateway on purpose: there is only one mock task, and it must not become the bottleneck when many gateways call it."
+  type        = number
+  default     = 1024
+}
+
+variable "mock_memory" {
+  type    = number
+  default = 2048
+}
+
+# --- Redis -------------------------------------------------------------------
+
+variable "redis_mode" {
+  description = "ecs = Redis as one Fargate task (default, always works in Learner Lab); elasticache = a managed ElastiCache node."
+  type        = string
+  default     = "ecs"
+  validation {
+    condition     = contains(["ecs", "elasticache"], var.redis_mode)
+    error_message = "redis_mode must be \"ecs\" or \"elasticache\"."
+  }
+}
+
+variable "elasticache_node_type" {
+  type    = string
+  default = "cache.t3.micro"
+}
+
+# --- App settings (same env var names the binaries already read) -----------
+
+variable "gateway_env" {
+  description = "Extra or overriding gateway env vars, e.g. { CACHE_COALESCE = \"redis\", QUEUE_ENABLED = \"false\" }. Merged over the defaults in ecs.tf. See docs/api.md for every variable."
+  type        = map(string)
+  default     = {}
+}
+
+variable "mock_env" {
+  description = "Extra or overriding mock LLM env vars, e.g. { LATENCY_MS_MEAN = \"50\", RATE_LIMIT_RPS = \"0\" }."
+  type        = map(string)
+  default     = {}
+}
+
+variable "log_retention_days" {
+  description = "How long CloudWatch keeps container logs."
+  type        = number
+  default     = 3
 }
