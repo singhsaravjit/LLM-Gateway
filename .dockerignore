@@ -1,0 +1,8 @@
+# Keep the Docker build context small: the image only needs Go sources.
+.git
+**/.terraform
+*.tfstate*
+.env
+experiments/.bin
+experiments/*/results
+loadtest/.venv
