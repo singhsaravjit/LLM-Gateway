@@ -71,19 +71,52 @@ Redis memory: 821 cached responses used about 0.35 MB, roughly 450 bytes each.
   cost of the worst case is Redis memory filling with entries nobody reads again
   (1,923 keys after 2 minutes).
 
+## AWS results (Dec 1, 2026)
+
+Same test on the AWS stack (`docs/aws.md`): gateways on ECS Fargate behind the ALB, Redis
+and the mock as ECS tasks, Locust on my laptop sending to the ALB over the internet. 20 users,
+2 minutes per run, Redis emptied and gateways restarted before every run (`deploy/aws.sh
+reset`). Provider limit, per-key limits, queue and budgets off. Hit, miss and cost come from
+the summed `/metrics` of every gateway node; latency is what Locust saw.
+Reproduce: `experiments/aws/run-exp1-2.sh exp1`.
+
+| Run | Nodes | Hit rate | Provider calls | Cost per 1,000 requests | Saved by the cache | p50 | p95 | Req/s |
+|---|---|---|---|---|---|---|---|---|
+| Cache off | 2 | n/a | 1,882 (100%) | $0.308 | n/a | 860 ms | 2,000 ms | 15.7 |
+| **Shared Redis**, TTL 300 s | 2 | **83.2%** | 778 (16.8%) | **$0.090 (71% less)** | $0.95 | 25 ms | 1,100 ms | 38.9 |
+| Per-node memory, TTL 300 s | 2 | 74.9% | 1,011 (25.1%) | $0.122 (60% less) | $0.78 | 25 ms | 1,100 ms | 33.7 |
+| Shared Redis, TTL 30 s | 2 | 68.5% | 1,149 (31.5%) | $0.142 (54% less) | $0.59 | 26 ms | 1,400 ms | 30.4 |
+| Every prompt unique | 2 | 0% | 1,898 (100%) | $0.295 | $0 | 860 ms | 2,000 ms | 15.8 |
+| **Shared Redis**, TTL 300 s | 4 | **82.6%** | 807 (17.4%) | **$0.095 (69% less)** | $0.95 | 26 ms | 1,100 ms | 38.6 |
+| Per-node memory, TTL 300 s | 4 | 66.1% | 1,198 (33.9%) | $0.159 (48% less) | $0.47 | 25 ms | 1,500 ms | 29.6 |
+
+0 failed requests and 0 cache errors in every run. "Saved by the cache" is
+`cost_saved_usd_total`: what the provider would have charged for the hits.
+
+### What AWS adds
+
+- **The local results hold on AWS.** Shared cache, TTL 300 s: 83.2% hits and 71% lower cost per
+  request on 2 nodes, against 82.5% and 67% on the laptop.
+- **Sharing the cache is what keeps the hit rate up as nodes are added.** With a cache in each
+  node's memory, a prompt has to be seen once *per node* before it hits, and the load balancer
+  spreads repeats across nodes. The per-node hit rate fell from 74.9% (2 nodes) to 66.1%
+  (4 nodes), and cost per request rose by a third. The shared Redis cache stayed at about 83% on
+  both: adding nodes did not cost hits. This is the result the laptop could not show.
+- **TTL trade-off, same as locally:** 30 s instead of 300 s gave 68.5% hits instead of 83.2%.
+- **p50 is 25 ms instead of 6 ms** because every request now crosses the internet from my laptop
+  to the ALB and back (a hit on the laptop took 2 to 6 ms, so the rest is the network).
+- **Worst case is free in latency:** with no repeats, latency was the same as cache off. Its cost
+  per request came out slightly lower than cache off here, and slightly higher locally: the
+  difference is noise in prompt length and model choice, not the cache.
+
 ## Limits of these numbers
 
 - Two minutes is short. The cache starts empty, so part of each run is warm-up. Longer
   runs will show a higher hit rate.
-- One node on a laptop. The point of Redis is that nodes share the cache. I checked that
-  by hand (a response cached through one gateway is a hit on another), but have not
-  measured it under load yet.
+- The laptop runs used one node; the AWS runs above cover 2 and 4 nodes.
 - The hit rate depends heavily on the prompt mix. Real traffic may repeat less than this
   Zipf mix.
 
-## Still to do (Week 3, AWS)
+## Still to do
 
-- Repeat with 2 and 4 gateway nodes: shared Redis cache vs per-node memory cache.
-- More TTLs (30 s, 300 s, 3600 s) and prompt mixes (`ZIPF_S`, `N_PROMPTS`).
-- Longer runs, and Redis CPU and memory from CloudWatch.
-- Real "cost saved" counter per hit, once #14 adds `cost_saved_usd_total`.
+- Longer runs and more prompt mixes (`ZIPF_S`, `N_PROMPTS`) if time allows.

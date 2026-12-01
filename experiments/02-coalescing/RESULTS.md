@@ -85,6 +85,52 @@ All requests returned 200 in every run. Requests that waited are marked
   one cache read per 50 ms while it waits. A burst of 200 on 2 nodes meant about 2 lock
   calls, not 200.
 
+## AWS results (Dec 1, 2026)
+
+Same bursts on the AWS stack (`docs/aws.md`): gateways on ECS Fargate behind the ALB, Redis
+and the mock as ECS tasks, default settings (queue on, provider limit 50 rps, pacer 45 rps).
+`burst.py` on my laptop sent every burst to the ALB, which spread it across the nodes. Redis was
+emptied and the gateways restarted before every setting. Reproduce:
+`experiments/aws/run-exp1-2.sh exp2`.
+
+Provider calls per burst (ideal is 1):
+
+| Mode | 1 node: N = 10 / 50 / 200 | 2 nodes: N = 10 / 50 / 200 | 4 nodes: N = 10 / 50 / 200 |
+|---|---|---|---|
+| off | 10 / 50 / 195 | 10 / 50 / 200 | 10 / 50 / 200 |
+| local | **1 / 1 / 1** | 2 / 2 / 2 | 4 / 4 / 4 |
+| redis | **1 / 1 / 1** | **1 / 1 / 1** | **1 / 1 / 1** |
+
+Latency for N = 200, p50 and slowest:
+
+| Mode | 1 node | 2 nodes | 4 nodes |
+|---|---|---|---|
+| off | 3,079 ms, 13,213 ms | 2,994 ms, 7,832 ms | 2,324 ms, 4,941 ms |
+| local | 820 ms, 856 ms | 774 ms, 918 ms | 927 ms, 1,191 ms |
+| redis | 1,109 ms, 1,117 ms | 1,223 ms, 1,238 ms | 802 ms, 819 ms |
+
+Every request returned 200, except 5 of the 200 in the 1-node `off` burst, which got 429 from
+the provider (below).
+
+### What AWS adds
+
+- **`redis` gives one provider call for the cluster at every size.** On 4 nodes, 200 identical
+  requests made 1 provider call. `local` made one call per node (4), which is the gap the Redis
+  lock closes; with the 4 to 8 nodes we would run in production, that gap grows with the cluster.
+- **Waiting costs about one provider call.** With coalescing, every request in a 200-request burst
+  finished within a few tens of ms of the others, at about one provider call's latency (0.8 to
+  1.2 s, since the mock's latency is random).
+- **Without coalescing, the burst waits in the overflow queue.** 200 calls is more than the
+  provider allows per second, so most of them queued: p50 about 3 s, slowest 13 s on 1 node. More
+  nodes drained it faster (slowest 7.8 s on 2 nodes, 4.9 s on 4). Each node runs 8 queue workers
+  and each call takes about 0.8 s, so 1 node drains about 10 calls per second, 2 nodes about 20
+  and 4 nodes about 40, close to the shared 45 rps pacer. With few nodes the workers, not the
+  provider limit, set how fast a burst drains.
+- **5 requests got a 429 in the 1-node `off` burst.** The pacer (45 rps, burst 45) and the mock's
+  limit (50 per second) are close, and a burst of 200 at one instant is the worst case for both;
+  a few calls likely landed in the same second as earlier ones and were refused by the mock. With
+  coalescing on there is one call, so it cannot happen. Worth a look with Saravjit (Exp. 5).
+
 ## Failure cases (covered by tests in `internal/cache/coalesce_test.go`)
 
 - **Lock holder dies:** waiters poll until `CACHE_COALESCE_WAIT_MS` (default 5 s), then
@@ -105,9 +151,9 @@ All requests returned 200 in every run. Requests that waited are marked
   spread out over the provider latency. Coalescing still applies to everything that
   arrives while the first call is in flight.
 
-## Still to do (Week 3, AWS)
+## Still to do
 
-- Repeat with 2 and 4 nodes behind the ALB.
-- Kill the lock holder mid-call and measure the fallback latency.
-- Steady load (Locust, Zipf prompts, short TTL) with coalescing `off` vs `redis`, to
-  see how often stampedes happen when popular entries expire.
+- Kill the lock holder mid-call on AWS and measure the fallback latency (covered by unit tests
+  so far).
+- Steady load (Locust, Zipf prompts, short TTL) with coalescing `off` vs `redis`, to see how often
+  stampedes happen when popular entries expire.
