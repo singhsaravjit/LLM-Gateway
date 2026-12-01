@@ -1,0 +1,34 @@
+# Copy to terraform.tfvars (git-ignored) and edit. Never put credentials here.
+region  = "us-east-1"
+project = "llm-gateway"
+
+# Who can reach the load balancer.
+alb_allowed_cidrs = ["0.0.0.0/0"]
+
+# Your IP (curl -s https://checkip.amazonaws.com), so experiment scripts can read
+# each gateway task's /metrics directly. Leave empty to allow only the ALB.
+metrics_allowed_cidrs = []
+
+gateway_desired_count = 2
+image_tag             = "latest"
+
+# Autoscaling (off = fixed gateway_desired_count, what Experiments 1-6 need).
+enable_autoscaling  = false
+autoscaling_min     = 1
+autoscaling_max     = 8
+scaling_metric      = "requests" # or "cpu"
+requests_per_target = 3000       # per task per minute (= 50 rps)
+
+# "ecs" (Redis as a Fargate task) or "elasticache".
+redis_mode = "ecs"
+
+# Per-experiment settings: any env var the binaries read (see docs/api.md).
+# Unset ones keep the docker-compose.yml defaults.
+gateway_env = {
+  # CACHE_COALESCE = "redis"   # Experiment 2
+  # QUEUE_ENABLED  = "false"   # Experiment 5 baseline
+}
+mock_env = {
+  # LATENCY_MS_MEAN = "50"
+  # RATE_LIMIT_RPS  = "0"
+}
