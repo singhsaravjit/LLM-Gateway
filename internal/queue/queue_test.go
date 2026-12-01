@@ -341,3 +341,91 @@ func TestRedisDownAtStartupRecovers(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// Redis down: requests wait in the local queue instead of going to the
+// provider directly, and still get the provider's answer.
+func TestFallbackUsesLocalQueueWhenRedisDown(t *testing.T) {
+	mr, _ := redistest.Start(t)
+	p := redistest.NewFaultProxy(t, mr.Addr())
+	c := redistest.NewClient(t, p.Addr())
+	var calls atomic.Int64
+	cfg := Config{Workers: 1, Exec: okExec(&calls)}
+	primary, err := NewRedis(context.Background(), c, RedisConfig{Config: cfg, NodeID: "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := NewMemory(cfg)
+	obs := &countObs{m: map[string]float64{}}
+	q := &Fallback{Primary: primary, Local: local, Obs: obs}
+	defer q.Close()
+
+	p.Down()
+	resp, err := q.Submit(context.Background(), "cheap", req)
+	if err != nil || resp == nil {
+		t.Fatalf("with Redis down: resp=%v err=%v, want the answer via the local queue", resp, err)
+	}
+	if obs.get("queue_fallback_total") != 1 || calls.Load() != 1 {
+		t.Fatalf("fallback=%v calls=%d", obs.get("queue_fallback_total"), calls.Load())
+	}
+	p.Up() // and the shared queue is used again once Redis is back
+	deadline := time.Now().Add(5 * time.Second)
+	for obs.get("queue_fallback_total") == 1 {
+		before := obs.get("queue_fallback_total")
+		if _, err := q.Submit(context.Background(), "cheap", req); err != nil {
+			t.Fatal(err)
+		}
+		if obs.get("queue_fallback_total") == before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never went back to the shared queue")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A provider that keeps answering 429 until the client's deadline: the client
+// gets a queue timeout (504), never the provider's 429.
+func TestPersistent429EndsAsTimeoutNot429(t *testing.T) {
+	exec := func(context.Context, string, *api.ChatRequest) (*api.ChatResponse, error) {
+		return nil, &provider.StatusError{Code: http.StatusTooManyRequests, Body: "slow down"}
+	}
+	for name, q := range impls(t, Config{Workers: 1, WaitTimeout: 300 * time.Millisecond, Exec: exec}) {
+		t.Run(name, func(t *testing.T) {
+			if _, err := q.Submit(context.Background(), "cheap", req); !errors.Is(err, ErrTimeout) {
+				t.Fatalf("err=%v, want ErrTimeout (not the 429)", err)
+			}
+		})
+	}
+}
+
+// When the shared (Redis) bucket errors, the pacer keeps pacing with its local
+// fallback instead of letting every call through.
+func TestPacerFallsBackToLocalBucket(t *testing.T) {
+	mr, _ := redistest.Start(t)
+	p := redistest.NewFaultProxy(t, mr.Addr())
+	c := redistest.NewClient(t, p.Addr())
+	shared := ratelimit.NewRedis(c, 60, 1, ratelimit.WithFailMode(ratelimit.FailOpen))
+	var errs atomic.Int64
+	pacer := LimiterPacer{Limiter: shared, Fallback: ratelimit.NewLocal(60, 1), OnError: func(error) { errs.Add(1) }}
+	unpaced := LimiterPacer{Limiter: shared}
+	p.Down()
+	ctx := context.Background()
+	if !pacer.TryAcquire(ctx, "m") || pacer.TryAcquire(ctx, "m") {
+		t.Fatal("with fallback: first call allowed, second must wait (burst 1)")
+	}
+	if errs.Load() != 2 {
+		t.Fatalf("OnError called %d times, want 2", errs.Load())
+	}
+	if !unpaced.TryAcquire(ctx, "m") || !unpaced.TryAcquire(ctx, "m") {
+		t.Fatal("without fallback the limiter's fail-open lets everything through (old behaviour)")
+	}
+}
+
+type countObs struct {
+	mu sync.Mutex
+	m  map[string]float64
+}
+
+func (o *countObs) Inc(k string, v float64) { o.mu.Lock(); o.m[k] += v; o.mu.Unlock() }
+func (o *countObs) get(k string) float64    { o.mu.Lock(); defer o.mu.Unlock(); return o.m[k] }

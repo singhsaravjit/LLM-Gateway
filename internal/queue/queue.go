@@ -106,6 +106,24 @@ type LimiterPacer struct {
 	Limiter  ratelimit.Limiter
 	PerModel bool          // one bucket per model; false = one bucket for the provider
 	MaxSleep time.Duration // cap on one wait step (default 250ms)
+	// Fallback paces while Limiter returns errors (Redis down), so an outage
+	// doesn't turn into unpaced calls against a provider at its limit.
+	// Usually a ratelimit.Local at the same rate. nil = trust Limiter's fail mode.
+	Fallback ratelimit.Limiter
+	OnError  func(error) // optional: count limiter errors
+}
+
+func (p LimiterPacer) allow(ctx context.Context, model string) ratelimit.Decision {
+	d, err := p.Limiter.Allow(ctx, p.key(model))
+	if err != nil {
+		if p.OnError != nil {
+			p.OnError(err)
+		}
+		if p.Fallback != nil {
+			d, _ = p.Fallback.Allow(ctx, p.key(model))
+		}
+	}
+	return d
 }
 
 func (p LimiterPacer) key(model string) string {
@@ -116,8 +134,7 @@ func (p LimiterPacer) key(model string) string {
 }
 
 func (p LimiterPacer) TryAcquire(ctx context.Context, model string) bool {
-	d, _ := p.Limiter.Allow(ctx, p.key(model)) // on limiter error the decision follows its fail mode
-	return d.Allowed
+	return p.allow(ctx, model).Allowed
 }
 
 func (p LimiterPacer) Wait(ctx context.Context, model string) error {
@@ -126,7 +143,7 @@ func (p LimiterPacer) Wait(ctx context.Context, model string) error {
 		maxSleep = 250 * time.Millisecond
 	}
 	for {
-		d, _ := p.Limiter.Allow(ctx, p.key(model))
+		d := p.allow(ctx, model)
 		if d.Allowed {
 			return nil
 		}
@@ -155,12 +172,10 @@ func work(ctx context.Context, cfg *Config, model string, req *api.ChatRequest, 
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	var lastErr error
 	for attempt := 0; ; attempt++ {
 		if err := cfg.Pacer.Wait(ctx, model); err != nil {
-			if lastErr != nil {
-				return nil, lastErr
-			}
+			// Deadline reached while waiting for capacity (even after earlier
+			// 429s): the client is timing out, so it gets 504, never the 429.
 			cfg.Obs.Inc(`queue_rejected_total{reason="expired"}`, 1)
 			return nil, ErrTimeout
 		}
@@ -174,12 +189,12 @@ func work(ctx context.Context, cfg *Config, model string, req *api.ChatRequest, 
 		if !IsRateLimited(err) {
 			return resp, err
 		}
-		lastErr = err
 		cfg.Obs.Inc("queue_upstream_429_total", 1)
 		select {
 		case <-time.After(backoff(attempt)):
 		case <-ctx.Done():
-			return nil, lastErr
+			cfg.Obs.Inc(`queue_rejected_total{reason="expired"}`, 1)
+			return nil, ErrTimeout // timed out between 429 retries: 504, not 429
 		}
 	}
 }
