@@ -28,3 +28,4 @@ __pycache__/
 # Experiment binaries and logs
 experiments/.bin/
 experiments/*/results/logs/
+experiments/*/results/aws-dryrun/

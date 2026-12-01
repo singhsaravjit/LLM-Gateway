@@ -67,7 +67,8 @@ Details:
 - **Deadlines** travel with the job so workers never spend money on a request whose client has timed out.
 - **Crash recovery:** a background loop `XAUTOCLAIM`s entries pending longer than `QUEUE_VISIBILITY_TIMEOUT` (worker died mid-job). Reply streams get `MAXLEN ~1000` and an `EXPIRE`, so replies to dead nodes vanish.
   *Found while implementing (#17):* the visibility timeout must exceed the wait timeout, or a slow but live job could run (and be billed) twice. So when a crashed worker's job is reclaimed, its client has already timed out: reclaiming **cleans up** the orphan (accurate queue depth, no wasted provider call) rather than answering it. Answering it would need worker heartbeats, which is not worth it at our scale.
-- **Redis down:** `Submit` fails fast with `ErrUnavailable` and the gateway calls the provider directly (fail open). The provider pacer also fails open. Redis being down at startup doesn't stop the gateway; workers create the consumer group when Redis returns.
+- **Redis down:** `Submit` fails fast with `ErrUnavailable`, and the request waits in a **local in-process queue** on that node instead (`queue.Fallback`), and the pacer switches to the node's local bucket. Provider 429s therefore still never reach the client. During the outage the queue bound and pacing are per node, so N nodes can send up to N × `PROVIDER_RPS`; the extra 429s are retried by the workers. Redis being down at startup doesn't stop the gateway; workers create the consumer group when Redis returns.
+  *History:* the first version called the provider directly when Redis was unavailable, which let 429s through. Found from 5 client 429s in Dinesh's AWS Exp 2 run (#50); reproduced locally: a 10 s Redis outage at 2× load sent 485 provider 429s to clients. With the local fallback: 0, and success rose from 64% to 87%.
 - **Node id:** ECS task id (or hostname) at startup.
 
 ### Config
