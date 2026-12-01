@@ -409,7 +409,9 @@ func (s *server) callProvider(ctx context.Context, reqID, model string, req *api
 		s.metrics.Inc("upstream_429_total", 1) // pacer allowed it but the provider disagreed: queue it
 	}
 	resp, err := s.queue.Submit(ctx, model, req)
-	if errors.Is(err, queue.ErrUnavailable) { // Redis down: fail open, call the provider directly
+	// Only reachable with no local fallback queue (it handles Redis outages):
+	// fail open and call the provider directly.
+	if errors.Is(err, queue.ErrUnavailable) {
 		s.metrics.Inc("queue_errors_total", 1)
 		s.log.Warn("queue unavailable, calling provider directly", "request_id", reqID, "err", err)
 		return s.complete(ctx, model, req)
@@ -464,12 +466,17 @@ func newQueue(log *slog.Logger, client *redis.Client, prov provider.Client, reg 
 	var pacer queue.Pacer = queue.Unpaced{}
 	if rps > 0 {
 		burst := envInt("PROVIDER_BURST", rps)
-		var lim ratelimit.Limiter = ratelimit.NewLocal(rps*60, burst)
+		local := ratelimit.NewLocal(rps*60, burst)
+		p := queue.LimiterPacer{Limiter: local, PerModel: os.Getenv("PROVIDER_RPS_PER_MODEL") == "true"}
 		if backend == "redis" && client != nil {
-			lim = ratelimit.NewRedis(client, rps*60, burst, ratelimit.WithKeyPrefix("rl:provider:"),
+			// Shared bucket for all nodes; while Redis errors, pace with this
+			// node's own bucket instead of letting every call through.
+			p.Limiter = ratelimit.NewRedis(client, rps*60, burst, ratelimit.WithKeyPrefix("rl:provider:"),
 				ratelimit.WithFailMode(ratelimit.FailOpen))
+			p.Fallback = local
+			p.OnError = func(error) { reg.Inc("pacer_errors_total", 1) }
 		}
-		pacer = queue.LimiterPacer{Limiter: lim, PerModel: os.Getenv("PROVIDER_RPS_PER_MODEL") == "true"}
+		pacer = p
 	}
 	cfg := queue.Config{
 		Max:         int64(envInt("QUEUE_MAX", 1000)),
@@ -495,8 +502,16 @@ func newQueue(log *slog.Logger, client *redis.Client, prov provider.Client, reg 
 		if err != nil {
 			return nil, nil, err
 		}
-		log.Info("queue", "backend", "redis", "node", node, "max", cfg.Max, "workers", cfg.Workers, "provider_rps", rps)
-		return q, pacer, nil
+		// While Redis is unavailable, requests wait in a local queue on this
+		// node (same settings, local pacing) instead of going to the provider
+		// directly, so provider 429s still never reach the client.
+		localCfg := cfg
+		if lp, ok := pacer.(queue.LimiterPacer); ok && lp.Fallback != nil {
+			localCfg.Pacer = queue.LimiterPacer{Limiter: lp.Fallback, PerModel: lp.PerModel}
+		}
+		log.Info("queue", "backend", "redis", "node", node, "max", cfg.Max, "workers", cfg.Workers, "provider_rps", rps,
+			"local_fallback", true)
+		return &queue.Fallback{Primary: q, Local: queue.NewMemory(localCfg), Obs: reg}, pacer, nil
 	}
 	return nil, nil, fmt.Errorf("unknown QUEUE_BACKEND %q (want memory|redis)", backend)
 }
