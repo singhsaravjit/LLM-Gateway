@@ -1,0 +1,6 @@
+name=aws_n2_redis_ttl30
+target=http://llm-gateway-1508677097.us-east-1.elb.amazonaws.com
+users=20
+spawn=5
+duration=2m
+CACHE_TTL_SECONDS=30

@@ -1,0 +1,14 @@
+{
+  "n": 50,
+  "hosts": 1,
+  "outcomes": {
+    "200 COALESCED": 46,
+    "200 MISS": 4
+  },
+  "provider_calls": 4,
+  "latency_ms": {
+    "min": 754,
+    "p50": 890,
+    "max": 896
+  }
+}

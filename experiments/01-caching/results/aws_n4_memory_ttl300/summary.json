@@ -1,0 +1,23 @@
+{
+  "source": "metrics (deployed run)",
+  "requests_served": 3537.0,
+  "hits": 2339.0,
+  "misses": 1198.0,
+  "bypass": 0,
+  "coalesced": 0,
+  "hit_rate": 0.6613,
+  "provider_calls": 1198.0,
+  "cache_errors": 0.0,
+  "cost_paid_usd": 0.56186,
+  "cost_saved_usd": 0.474668,
+  "cost_per_1k_requests_usd": 0.1589,
+  "locust": {
+    "requests": 3529,
+    "failures": 0,
+    "rps": 29.6,
+    "p50_ms": 25.0,
+    "p95_ms": 1500.0,
+    "p99_ms": 2500.0,
+    "avg_ms": 364.6
+  }
+}

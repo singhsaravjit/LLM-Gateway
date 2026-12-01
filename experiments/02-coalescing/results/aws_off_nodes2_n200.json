@@ -1,0 +1,13 @@
+{
+  "n": 200,
+  "hosts": 1,
+  "outcomes": {
+    "200 MISS": 200
+  },
+  "provider_calls": 200,
+  "latency_ms": {
+    "min": 646,
+    "p50": 2994,
+    "max": 7832
+  }
+}

@@ -1,0 +1,6 @@
+name=aws_n2_cache_off
+target=http://llm-gateway-1508677097.us-east-1.elb.amazonaws.com
+users=20
+spawn=5
+duration=2m
+NO_CACHE=1
