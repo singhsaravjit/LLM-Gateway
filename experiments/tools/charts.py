@@ -4,6 +4,7 @@
     pip install matplotlib
     python3 experiments/tools/charts.py            # all experiments with results
     python3 experiments/tools/charts.py 3 5        # only some
+    python3 experiments/tools/charts.py 3 4 5 --aws   # AWS results (results/aws/)
 
 Static PNGs for the report. Colors: validated categorical slots 1-3
 (blue, orange, aqua); every series is also direct-labeled and uses its own
@@ -21,6 +22,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+RESULTS = "results/aws" if "--aws" in sys.argv else "results"
+WHERE = " · AWS" if "--aws" in sys.argv else " · local"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e7e7e7"
@@ -63,7 +66,7 @@ def save(fig, path):
 
 
 def exp3():
-    d = os.path.join(ROOT, "experiments/03-ratelimit/results")
+    d = os.path.join(ROOT, "experiments/03-ratelimit", RESULTS)
     rows = read(os.path.join(d, "summary.csv"))
     by = defaultdict(lambda: defaultdict(list))
     for r in rows:
@@ -84,7 +87,7 @@ def exp3():
     ax.set_xticks([1, 2, 4, 8], ["1", "2", "4", "8"])
     ax.set_xlabel("Gateway nodes")
     ax.set_ylabel("Requests admitted above the limit (%)")
-    ax.set_title("Exp 3 · Over-admission vs node count (1 key, 10 rps limit, 100 rps offered)", loc="left")
+    ax.set_title("Exp 3 · Over-admission vs node count (1 key, 10 rps, 100 rps offered)" + WHERE, loc="left")
     ax.set_xlim(0.8, 22)
     save(fig, os.path.join(d, "over_admission.png"))
 
@@ -116,35 +119,42 @@ def per_second(rows, length_s):
 
 
 def exp4():
-    d = os.path.join(ROOT, "experiments/04-redis-failure/results")
+    d = os.path.join(ROOT, "experiments/04-redis-failure", RESULTS)
     if not os.path.exists(os.path.join(d, "summary.csv")):
         return
-    runs = [("down", "open"), ("down", "closed"), ("hang", "open"), ("hang", "closed")]
-    fig, axes = plt.subplots(2, 2, figsize=(9, 5.2), sharex=True, sharey=True)
+    length, down, up = 40, 10, 25
+    meta = os.path.join(d, "fault.txt")
+    if os.path.exists(meta):  # AWS runs record their own timing
+        kv = dict(x.split("=") for x in open(meta).read().split())
+        length, down, up = int(kv["length_s"]), int(kv["down_at_s"]), int(kv["up_at_s"])
+    runs = [(k, m) for k in ("down", "hang") for m in ("open", "closed")
+            if os.path.exists(os.path.join(d, "raw", f"{k}-{m}.csv"))]
+    rows_n = (len(runs) + 1) // 2
+    fig, axes = plt.subplots(rows_n, 2, figsize=(9, 2.6 * rows_n + 0.4), sharex=True, sharey=True, squeeze=False)
     for ax, (kind, mode) in zip(axes.flat, runs):
         path = os.path.join(d, "raw", f"{kind}-{mode}.csv")
         if not os.path.exists(path):
             ax.set_visible(False)
             continue
-        ok, r429, r503, _, other = per_second(read(path), 40)
-        t = list(range(40))
-        ax.axvspan(10, 25, color=GRID, alpha=0.7, linewidth=0)
-        ax.text(17.5, 0.6, "Redis down" if kind == "down" else "Redis hung", transform=ax.get_xaxis_transform(),
+        ok, r429, r503, _, other = per_second(read(path), length)
+        t = list(range(length))
+        ax.axvspan(down, up, color=GRID, alpha=0.7, linewidth=0)
+        ax.text((down + up) / 2, 0.6, "Redis down" if kind == "down" else "Redis hung", transform=ax.get_xaxis_transform(),
                 ha="center", va="center", color=TEXT2, fontsize=8)
         ax.plot(t, ok, color=BLUE, label="Admitted (200)")
         ax.plot(t, r429, color=ORANGE, linestyle="--", label="Rate limited (429)")
         ax.plot(t, r503, color=AQUA, linestyle=":", label="Limiter unavailable (503)")
         ax.axhline(10, color=TEXT2, linewidth=0.8, linestyle=(0, (1, 2)))
         ax.set_title(f"{'Down' if kind == 'down' else 'Hang'} · fail {mode}", loc="left")
-    for ax in axes[1]:
+    for ax in axes[-1]:
         ax.set_xlabel("Seconds")
     for ax in axes[:, 0]:
         ax.set_ylabel("Requests per second")
-    axes[0][0].annotate("limit = 10 rps", (39, 10), xytext=(0, 4), textcoords="offset points", ha="right",
+    axes[0][0].annotate("limit = 10 rps", (length - 1, 10), xytext=(0, 4), textcoords="offset points", ha="right",
                         color=TEXT2, fontsize=7)
     handles, labels = axes[0][0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.01))
-    fig.suptitle("Exp 4 · Redis failure: fail open vs fail closed (50 rps offered, 2 nodes)", x=0.01, ha="left",
+    fig.suptitle("Exp 4 · Redis failure: fail open vs fail closed (50 rps offered, 2 nodes)" + WHERE, x=0.01, ha="left",
                  fontweight="bold", fontsize=10, color=TEXT)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.savefig(os.path.join(d, "timeline.png"), facecolor="white")
@@ -153,7 +163,7 @@ def exp4():
 
 
 def exp5():
-    d = os.path.join(ROOT, "experiments/05-queueing/results")
+    d = os.path.join(ROOT, "experiments/05-queueing", RESULTS)
     rows = read(os.path.join(d, "summary.csv"))
     steady = [r for r in rows if "burst" not in r["run"]]
     styles = {"off": (ORANGE, "o", "--", "Queue off"), "on1000": (BLUE, "s", "-", "Queue on (max 1000)"),
@@ -191,7 +201,7 @@ def exp5():
         ax.set_ylabel(ylabel)
         ax.set_xlim(0.4, 4.6)
         ax.set_ylim(bottom=0)
-        ax.set_title(title + " (provider: 50 rps, 800 ms)", loc="left")
+        ax.set_title(title + " (provider 50 rps, 800 ms)" + WHERE, loc="left")
         save(fig, os.path.join(d, fname))
 
     for kind, secs, fname, title in [("shortburst", 5, "burst_short.png", "5 s burst at 3× the provider limit, then 0.5×"),
@@ -201,6 +211,8 @@ def exp5():
 
 def burst_fig(d, kind, secs, fname, title):
     """Per-second outcomes, queue off vs on, plus queue depth."""
+    if not any(os.path.exists(os.path.join(d, "raw", f"{c}-{kind}.csv")) for c in ("off", "on1000")):
+        return  # this burst was not run
     fig, axes = plt.subplots(3, 1, figsize=(7, 6.2), sharex=True)
     for ax, cfg, name in [(axes[0], "off", "Queue off"), (axes[1], "on1000", "Queue on (max 1000)")]:
         path = os.path.join(d, "raw", f"{cfg}-{kind}.csv")
@@ -238,8 +250,8 @@ def burst_fig(d, kind, secs, fname, title):
 
 
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["3", "4", "5"]
+    which = [a for a in sys.argv[1:] if not a.startswith("--")] or ["3", "4", "5"]
     for w in which:
         p = {"3": "03-ratelimit", "4": "04-redis-failure", "5": "05-queueing"}[w]
-        if os.path.exists(os.path.join(ROOT, "experiments", p, "results", "summary.csv")):
+        if os.path.exists(os.path.join(ROOT, "experiments", p, RESULTS, "summary.csv")):
             {"3": exp3, "4": exp4, "5": exp5}[w]()

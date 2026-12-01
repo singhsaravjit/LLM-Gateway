@@ -36,3 +36,10 @@ Change **one setting at a time** and always compare against the baseline
 | 5 | Preliminary results, local (2 repeats steady, 1 burst) — [RESULTS](05-queueing/RESULTS.md) |
 
 All of them are to be repeated on ECS once the AWS stack (#21, #22) is up.
+
+## On AWS (Exp 3–5)
+`experiments/aws/run-exp3-4-5.sh exp3|exp4|exp5|all` runs each experiment against the Terraform stack
+(see [docs/aws.md](../docs/aws.md)) and writes to `experiments/0N-*/results/aws/`; charts with
+`python3 experiments/tools/charts.py 3 4 5 --aws`. `DRY_RUN=1` runs the same code against local processes
+first (results in the git-ignored `results/aws-dryrun/`). Exp 4 on AWS scales the Redis service to 0
+and back; the *hang* case needs direct Redis access and stays local-only.
