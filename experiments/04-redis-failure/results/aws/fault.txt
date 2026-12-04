@@ -1,0 +1,1 @@
+length_s=180 down_at_s=30 up_at_s=90

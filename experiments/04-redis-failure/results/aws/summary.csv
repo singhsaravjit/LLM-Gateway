@@ -1,0 +1,3 @@
+fault,fail_mode,sent,admitted,allowed_by_limit,let_through_during_fault,rejected_503,rejected_429,p99_ms,max_latency_ms,recovered_s_after_up
+down,open,9000,2886,1810,600,0,6114,102,284,0
+down,closed,9000,1555,1810,600,1277,6168,72,5064,1
