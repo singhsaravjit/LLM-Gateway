@@ -57,7 +57,9 @@ Design and rationale: [`docs/design/queue-and-budgets.md`](design/queue-and-budg
 
 ## Environment variables (gateway)
 
-`PORT`, `PROVIDER_URL`, `PROVIDER_API_KEY`, `PROVIDER_TIMEOUT_MS` (one provider attempt, default 30000),
+`PORT`, `PROVIDER` (`mock`|`real`, default `mock`; see below), `PROVIDER_URL` (default `http://localhost:9000`, or `https://api.openai.com/v1` with `PROVIDER=real`),
+`PROVIDER_API_KEY`, `MODEL_CHEAP`, `MODEL_STRONG`, `PRICE_CHEAP_IN_PER_M`, `PRICE_CHEAP_OUT_PER_M`, `PRICE_STRONG_IN_PER_M`, `PRICE_STRONG_OUT_PER_M`,
+`PROVIDER_TIMEOUT_MS` (one provider attempt, default 30000),
 `REQUEST_TIMEOUT_MS` (whole direct provider step, default 60000, must be >= `PROVIDER_TIMEOUT_MS`),
 `SHUTDOWN_TIMEOUT_MS` (time to drain in-flight requests on SIGTERM, default 20000), `REDIS_ADDR`,
 `RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`, `RATELIMIT_BACKEND` (`local`|`redis`, default `redis` when `REDIS_ADDR` is set),
@@ -66,13 +68,41 @@ Design and rationale: [`docs/design/queue-and-budgets.md`](design/queue-and-budg
 `BUDGET_REDIS_TIMEOUT_MS` (default 50), `CACHE_ENABLED` (default `true`; `false` sends every request to the provider as `BYPASS`), `CACHE_TTL_SECONDS` (default 300),
 `CACHE_COALESCE` (`off`|`local`|`redis`, default `off`; see below), `CACHE_COALESCE_WAIT_MS` (default 5000), `CACHE_COALESCE_POLL_MS` (default 50),
 `CACHE_BACKEND` (`memory`|`redis`, default `redis` when `REDIS_ADDR` is set), `CACHE_REDIS_TIMEOUT_MS` (default 50; a slower lookup counts as a miss),
-`ROUTER_MAX_CHEAP_CHARS`,
+`ROUTER_MAX_CHEAP_CHARS` (default 500), `ROUTER_CHEAP_SHARE` (unset = off; see below),
 `QUEUE_ENABLED` (default `true`), `QUEUE_BACKEND` (`memory`|`redis`), `QUEUE_MAX` (1000), `QUEUE_WAIT_TIMEOUT_MS` (30000),
 `QUEUE_WORKERS` (8 per node), `QUEUE_VISIBILITY_TIMEOUT_MS` (wait + 30s), `PROVIDER_RPS` (45; 0 = no pacing),
 `PROVIDER_BURST`, `PROVIDER_RPS_PER_MODEL` (`false`), `NODE_ID`,
 `RETRY_MAX_ATTEMPTS` (3 attempts per model, including the first), `RETRY_BASE_BACKOFF_MS` (100),
 `RETRY_MAX_BACKOFF_MS` (2000), `BREAKER_FAILURE_THRESHOLD` (5 consecutive failures open a model's breaker),
 `BREAKER_OPEN_MS` (10000, then one probe request is let through), `FALLBACK_ENABLED` (default `true`; `false` for the Experiment 6 baseline).
+
+### Routing
+
+A request can pick its model with the body's `model` field: `cheap` or `strong` forces that model, and any
+other name except `auto` is sent to the provider as is. For `""` or `auto` the gateway decides:
+
+- Default: prompts with at most `ROUTER_MAX_CHEAP_CHARS` characters (all messages together) go to `cheap`, longer ones to `strong`.
+- `ROUTER_CHEAP_SHARE` (0.0 to 1.0, for Experiment 6): replaces the length rule. About that fraction of requests
+  goes to `cheap`, the rest to `strong`. The choice comes from a sha256 hash of the messages, so the same prompt
+  always gets the same model (and the same cache entry). 0 = all `strong`, 1 = all `cheap`.
+
+### Real provider (`PROVIDER=real`)
+
+`PROVIDER=mock` (default) talks to `cmd/mockllm`. `PROVIDER=real` talks to any OpenAI-compatible chat completions API:
+
+| Variable | Meaning |
+|---|---|
+| `PROVIDER_URL` | API base URL in the OpenAI SDK style; the gateway adds `/chat/completions`. Default `https://api.openai.com/v1` |
+| `PROVIDER_API_KEY` | required; sent as `Authorization: Bearer`. Only from the environment, never logged, removed from provider error messages. Do not commit it (`.env` files are git-ignored) |
+| `MODEL_CHEAP`, `MODEL_STRONG` | required; the provider's model names for `cheap` and `strong`, e.g. `gpt-4o-mini` and `gpt-4o` |
+| `PRICE_CHEAP_IN_PER_M`, `PRICE_CHEAP_OUT_PER_M` | required; USD per 1M input / output tokens for `MODEL_CHEAP`, from the provider's price page |
+| `PRICE_STRONG_IN_PER_M`, `PRICE_STRONG_OUT_PER_M` | required; the same for `MODEL_STRONG` |
+
+`X-Cost-USD`, budgets and the cost metrics use these prices with `PROVIDER=real`, and the mock prices
+(per 1K tokens, in `internal/provider/provider.go`) with `PROVIDER=mock`. A request for any other model name
+costs 0. `X-Model-Used` and the response body's `model` stay `cheap`/`strong`. Only `model`, `messages` and
+`max_tokens` are sent upstream. Real providers usually limit each model separately, so set
+`PROVIDER_RPS_PER_MODEL=true` and `PROVIDER_RPS` to your account's limit.
 
 ### Retries, circuit breaker, fallback
 

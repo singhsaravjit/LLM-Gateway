@@ -71,7 +71,8 @@ func (h *HTTP) Complete(ctx context.Context, model string, req *api.ChatRequest)
 	return &cr, nil
 }
 
-// Pricing in USD per 1K tokens. Keep in sync with cmd/mockllm.
+// Pricing in USD per 1K tokens for the mock. Keep in sync with cmd/mockllm.
+// PROVIDER=real uses RealPricing (pricing.go) instead.
 var Pricing = map[string]struct{ In, Out float64 }{
 	"cheap":  {In: 0.00015, Out: 0.0006},
 	"strong": {In: 0.0025, Out: 0.01},

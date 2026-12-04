@@ -52,6 +52,7 @@ func newTestServer(cacheOn bool, mode cache.CoalesceMode) (*server, *fakeProvide
 		coalesce: co,
 		router:   router.LengthRouter{MaxCheapChars: 500},
 		provider: p,
+		cost:     provider.Cost,
 		metrics:  reg,
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, p

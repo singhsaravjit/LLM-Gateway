@@ -8,6 +8,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/singhsaravjit/llm-gateway/internal/provider"
 )
 
 // Core gateway settings. Component settings (limiter, budget, queue, cache
@@ -19,6 +21,8 @@ type config struct {
 	ProviderAPIKey  string
 	ModelCheap      string // real provider model names for cheap / strong
 	ModelStrong     string
+	PriceCheap      provider.Price // USD per 1M tokens, PROVIDER=real only
+	PriceStrong     provider.Price
 	ProviderTimeout time.Duration // one provider attempt
 	RequestTimeout  time.Duration // whole provider step, including retries
 	ShutdownTimeout time.Duration
@@ -40,14 +44,14 @@ func loadConfig() (config, error) {
 	ms := func(key string, def int) time.Duration {
 		return time.Duration(parseInt(key, def, &errs)) * time.Millisecond
 	}
-	provider := env("PROVIDER", "mock")
+	prov := env("PROVIDER", "mock")
 	defURL := "http://localhost:9000"
-	if provider == "real" {
+	if prov == "real" {
 		defURL = "https://api.openai.com/v1"
 	}
 	c := config{
 		Port:            env("PORT", "8080"),
-		Provider:        provider,
+		Provider:        prov,
 		ProviderURL:     env("PROVIDER_URL", defURL),
 		ProviderAPIKey:  os.Getenv("PROVIDER_API_KEY"),
 		ModelCheap:      os.Getenv("MODEL_CHEAP"),
@@ -65,6 +69,11 @@ func loadConfig() (config, error) {
 		BreakerOpen:     ms("BREAKER_OPEN_MS", 10000),
 		FallbackEnabled: parseBool("FALLBACK_ENABLED", true, &errs),
 	}
+	// -1 = not set; PROVIDER=real requires all four
+	c.PriceCheap = provider.Price{InPerM: parseFloat("PRICE_CHEAP_IN_PER_M", -1, &errs),
+		OutPerM: parseFloat("PRICE_CHEAP_OUT_PER_M", -1, &errs)}
+	c.PriceStrong = provider.Price{InPerM: parseFloat("PRICE_STRONG_IN_PER_M", -1, &errs),
+		OutPerM: parseFloat("PRICE_STRONG_OUT_PER_M", -1, &errs)}
 	if os.Getenv("ROUTER_CHEAP_SHARE") != "" {
 		c.CheapShareOn = true
 		c.CheapShare = parseFloat("ROUTER_CHEAP_SHARE", 0, &errs)
@@ -89,6 +98,15 @@ func (c config) validate() []error {
 		}
 		if c.ModelCheap == "" || c.ModelStrong == "" {
 			errs = append(errs, errors.New("PROVIDER=real requires MODEL_CHEAP and MODEL_STRONG"))
+		}
+		prices := map[string]float64{
+			"PRICE_CHEAP_IN_PER_M": c.PriceCheap.InPerM, "PRICE_CHEAP_OUT_PER_M": c.PriceCheap.OutPerM,
+			"PRICE_STRONG_IN_PER_M": c.PriceStrong.InPerM, "PRICE_STRONG_OUT_PER_M": c.PriceStrong.OutPerM,
+		}
+		for _, k := range []string{"PRICE_CHEAP_IN_PER_M", "PRICE_CHEAP_OUT_PER_M", "PRICE_STRONG_IN_PER_M", "PRICE_STRONG_OUT_PER_M"} {
+			if prices[k] < 0 {
+				errs = append(errs, fmt.Errorf("PROVIDER=real requires %s (USD per 1M tokens, >= 0)", k))
+			}
 		}
 	default:
 		errs = append(errs, fmt.Errorf("PROVIDER %q must be mock or real", c.Provider))
