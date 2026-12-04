@@ -79,6 +79,65 @@ Per second, at the edges of the fault, first run (admitted / 429 / 503; the re-r
    budget. A circuit breaker that skips Redis briefly after repeated timeouts
    would fix that case too.
 
+## AWS run (Dec 4, 2026)
+
+Run with `experiments/aws/run-exp3-4-5.sh exp4`. Raw data and chart are in `results/aws/`.
+
+| | |
+|---|---|
+| Gateway | 2 ECS Fargate tasks behind the ALB; limiter `RATELIMIT_BACKEND=redis` |
+| Redis | an ECS service behind an internal NLB |
+| Limit | one API key, 10 rps (600/min), burst 10 |
+| Load | 50 rps for 180 s from a laptop, open loop (9,000 requests) |
+| Fault | the Redis service scaled to 0 at t = 30 s and back to 1 at t = 90 s (the command times) |
+
+**The outage did not happen when the command ran.** ECS stopped the Redis task on time
+(about 40 s into the fail-closed run, and the NLB target was deregistered 10 s later), but
+the gateways could still reach Redis until **t = 153 s**. The new Redis task only
+started after the run ended. So the run shows about **26 s of outage at the end** and
+**no recovery**. The `let_through_during_fault` and `recovered_s_after_up` columns in
+`results/aws/summary.csv` use the planned 30 to 90 s window, so they don't describe
+the outage. Use the table below instead. We did not find out why ECS took so long to
+cut Redis off.
+
+Per second, from the raw CSVs (admitted / 429 / 503):
+
+| t (s) | fail open | fail closed |
+|---|---|---|
+| 0 to 152 (Redis up) | 10 / 40 / 0 | 10 / 40 / 0 (plus 8 single 503s between 77 and 130 s) |
+| 153 | 44 / 6 / 0 | 10 / 40 / 0 |
+| 154 | 50 / 0 / 0 | 6 / 25 / 19 |
+| 155 to 179 (Redis gone) | 50 / 0 / 0 | 0 / 0 / 50 |
+
+During the outage (t ≥ 154 s, 1,300 requests; the limit allows about 260):
+
+| Mode | Admitted | 503 | 429 | p99 |
+|---|---|---|---|---|
+| open | **1,300 of 1,300** | 0 | 0 | 81 ms |
+| closed | 6 | **1,269** | 25 | 80 ms |
+
+What it confirms on AWS:
+1. **The same trade-off as the local run.** Fail open let the key through at 5x its limit
+   and stayed fully available. Fail closed held the limit by refusing everything, including
+   the requests the key was entitled to.
+2. **The switch takes one second** in both modes, like the local run.
+3. **Latency stays low.** p99 during the outage was about 80 ms in both modes, against
+   about 60 ms with Redis up. One fail-closed request took 5.06 s at t = 155.2 s, when
+   Redis dropped. A local check shows a new Redis connection gives up after 51 ms with
+   the limiter's 50 ms budget, so this one is not the Redis client waiting out its
+   5 s dial timeout. We did not find the cause.
+4. **The 8 single 503s before the outage** (fail closed, t = 77 to 130 s) line up with
+   the time ECS was stopping the old task, so a few Redis calls already failed then.
+   Fail open hid the same blips (its slowest request, 284 ms at t = 91 s, is in that window).
+
+**Why we did not re-run it.** The local run already answers the question, with two
+fault types and recovery within one second. A longer AWS run would mostly measure how
+long ECS takes to stop and start a container, not the gateway. If someone re-runs it, use
+a longer run (for example `EXP4_LEN=480 EXP4_UP_AT=210`) and find the outage window from the
+data (the first 503s, or the jump in admitted requests), not from fixed seconds.
+
+![AWS timeline](results/aws/timeline.png)
+
 ## Which mode should the gateway use?
 It depends on what the limit protects:
 - **Per-key rate limits → fail open (our default).** An outage of the limiter
@@ -95,6 +154,7 @@ It depends on what the limit protects:
   instead (closer to a network partition than a crash).
 
 ## Left to do
-- [ ] 3 runs per case; on ECS with a security-group block (needs #21).
+- [ ] 3 runs per case.
+- [x] On AWS (Dec 4): the outage behavior is confirmed, but recovery was not measured (see "AWS run"). We decided not to re-run.
 - [x] Re-measure the *down* case with go-redis retries off (#44): p99 77 → 27 ms.
 - [ ] Optional: a short-circuit (breaker) for the *hang* case, then re-measure.

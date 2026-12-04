@@ -287,10 +287,10 @@ gateway recover?
 
 | Fault | Mode | Let through during the 15 s fault | Rejected with 503 | p99 |
 |---|---|---|---|---|
-| down | open | 749 of 750 (limit allows 150) | 0 | 77 ms |
-| down | closed | 0 | 778 | 26 ms |
+| down | open | 750 of 750 (limit allows 150) | 0 | 27 ms |
+| down | closed | 1 | 780 | 27 ms |
 | hang | open | 750 of 750 | 0 | 77 ms |
-| hang | closed | 1 | 752 | 29 ms |
+| hang | closed | 1 | 753 | 31 ms |
 
 *What it shows:* the CAP trade-off in numbers. Fail open stays available but lets a client
 through at 5× its limit; fail closed never exceeds the limit but refuses even the requests the
@@ -298,7 +298,13 @@ client was entitled to. Both switch within the first second and recover within o
 no restart. The 50 ms budget contains a hung Redis (worst request 79 ms instead of a 3 s
 timeout). This experiment also found the go-redis retry problem fixed in #44. Our default: fail
 open for rate limits (an outage of the limiter should not become an outage of the product),
-consider fail closed for hard budget caps.
+consider fail closed for hard budget caps. The table is the re-run after #44 (local, Nov 27).
+
+*On AWS (Dec 4):* 2 Fargate nodes, 50 rps for 180 s, Redis service scaled to 0. The outage
+confirmed the same trade-off. In the last 26 s, fail open admitted all 1,300 requests (the limit
+allows about 260) and fail closed returned 503 for 1,269 of them. Both switched within one second, and p99 stayed
+about 80 ms. ECS cut Redis off about 2 minutes later than planned, so the run ended before Redis came back
+and recovery was only measured locally. Details: `experiments/04-redis-failure/RESULTS.md`.
 
 ### Experiment 5: Queueing under provider rate limits (Saravjit) *(owner to check)*
 
