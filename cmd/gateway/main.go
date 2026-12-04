@@ -81,6 +81,11 @@ func main() {
 	}
 	reg := metrics.New()
 	log.Info("cache settings", "enabled", cfg.CacheEnabled, "ttl", cfg.CacheTTL.String())
+	if cfg.CheapShareOn {
+		log.Info("router", "rule", "share", "cheap_share", cfg.CheapShare)
+	} else {
+		log.Info("router", "rule", "length", "max_cheap_chars", cfg.MaxCheapChars)
+	}
 	for m := range provider.Pricing { // so the dollars-saved panel starts at 0
 		reg.Inc(`cost_saved_usd_total{model="`+m+`"}`, 0)
 	}
@@ -110,7 +115,7 @@ func main() {
 		cacheTTL:   cfg.CacheTTL,
 		reqTimeout: cfg.RequestTimeout,
 		coalesce:   coalescer,
-		router:     router.LengthRouter{MaxCheapChars: cfg.MaxCheapChars},
+		router:     router.New(cfg.MaxCheapChars, cfg.CheapShare, cfg.CheapShareOn),
 		provider:   prov,
 		queue:      q,
 		pacer:      pacer,

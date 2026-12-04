@@ -9,7 +9,7 @@ import (
 func clearConfigEnv(t *testing.T) {
 	for _, k := range []string{"PORT", "PROVIDER_URL", "PROVIDER_API_KEY", "PROVIDER_TIMEOUT_MS", "REQUEST_TIMEOUT_MS",
 		"SHUTDOWN_TIMEOUT_MS", "ROUTER_MAX_CHEAP_CHARS", "CACHE_ENABLED", "CACHE_TTL_SECONDS", "RETRY_MAX_ATTEMPTS",
-		"RETRY_BASE_BACKOFF_MS", "RETRY_MAX_BACKOFF_MS", "BREAKER_FAILURE_THRESHOLD", "BREAKER_OPEN_MS", "FALLBACK_ENABLED"} {
+		"RETRY_BASE_BACKOFF_MS", "RETRY_MAX_BACKOFF_MS", "BREAKER_FAILURE_THRESHOLD", "BREAKER_OPEN_MS", "FALLBACK_ENABLED", "ROUTER_CHEAP_SHARE"} {
 		t.Setenv(k, "")
 	}
 }
@@ -27,6 +27,27 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if c.RetryAttempts != 3 || c.RetryBase != 100*time.Millisecond || c.RetryMax != 2*time.Second ||
 		c.BreakerFailures != 5 || c.BreakerOpen != 10*time.Second || !c.FallbackEnabled {
 		t.Errorf("unexpected retry/breaker defaults: %+v", c)
+	}
+	if c.CheapShareOn {
+		t.Error("ROUTER_CHEAP_SHARE should be off by default")
+	}
+}
+
+func TestLoadConfigCheapShare(t *testing.T) {
+	for _, v := range []string{"0", "0.25", "1"} {
+		clearConfigEnv(t)
+		t.Setenv("ROUTER_CHEAP_SHARE", v)
+		c, err := loadConfig()
+		if err != nil || !c.CheapShareOn {
+			t.Errorf("%s: on=%v err=%v", v, c.CheapShareOn, err)
+		}
+	}
+	for _, v := range []string{"-0.1", "1.5", "half", "NaN"} {
+		clearConfigEnv(t)
+		t.Setenv("ROUTER_CHEAP_SHARE", v)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "ROUTER_CHEAP_SHARE") {
+			t.Errorf("%s: want ROUTER_CHEAP_SHARE error, got %v", v, err)
+		}
 	}
 }
 
