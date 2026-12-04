@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,6 +20,8 @@ type config struct {
 	RequestTimeout  time.Duration // whole provider step, including retries
 	ShutdownTimeout time.Duration
 	MaxCheapChars   int
+	CheapShare      float64 // ROUTER_CHEAP_SHARE, used only when CheapShareOn
+	CheapShareOn    bool
 	CacheEnabled    bool
 	CacheTTL        time.Duration
 	RetryAttempts   int // attempts per model, including the first
@@ -51,6 +54,10 @@ func loadConfig() (config, error) {
 		BreakerOpen:     ms("BREAKER_OPEN_MS", 10000),
 		FallbackEnabled: parseBool("FALLBACK_ENABLED", true, &errs),
 	}
+	if os.Getenv("ROUTER_CHEAP_SHARE") != "" {
+		c.CheapShareOn = true
+		c.CheapShare = parseFloat("ROUTER_CHEAP_SHARE", 0, &errs)
+	}
 	errs = append(errs, c.validate()...)
 	return c, errors.Join(errs...)
 }
@@ -74,6 +81,9 @@ func (c config) validate() []error {
 	}
 	if c.MaxCheapChars < 0 {
 		errs = append(errs, errors.New("ROUTER_MAX_CHEAP_CHARS must be >= 0"))
+	}
+	if c.CheapShareOn && (c.CheapShare < 0 || c.CheapShare > 1) {
+		errs = append(errs, errors.New("ROUTER_CHEAP_SHARE must be between 0 and 1"))
 	}
 	if c.CacheEnabled && c.CacheTTL <= 0 {
 		errs = append(errs, errors.New("CACHE_TTL_SECONDS must be > 0 when the cache is on"))
@@ -107,6 +117,19 @@ func parseInt(key string, def int, errs *[]error) int {
 		return def
 	}
 	return n
+}
+
+func parseFloat(key string, def float64, errs *[]error) float64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(f) {
+		*errs = append(*errs, fmt.Errorf("%s=%q is not a number", key, v))
+		return def
+	}
+	return f
 }
 
 func parseBool(key string, def bool, errs *[]error) bool {
