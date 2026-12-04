@@ -9,7 +9,7 @@ import (
 func clearConfigEnv(t *testing.T) {
 	for _, k := range []string{"PORT", "PROVIDER_URL", "PROVIDER_API_KEY", "PROVIDER_TIMEOUT_MS", "REQUEST_TIMEOUT_MS",
 		"SHUTDOWN_TIMEOUT_MS", "ROUTER_MAX_CHEAP_CHARS", "CACHE_ENABLED", "CACHE_TTL_SECONDS", "RETRY_MAX_ATTEMPTS",
-		"RETRY_BASE_BACKOFF_MS", "RETRY_MAX_BACKOFF_MS", "BREAKER_FAILURE_THRESHOLD", "BREAKER_OPEN_MS", "FALLBACK_ENABLED", "ROUTER_CHEAP_SHARE"} {
+		"RETRY_BASE_BACKOFF_MS", "RETRY_MAX_BACKOFF_MS", "BREAKER_FAILURE_THRESHOLD", "BREAKER_OPEN_MS", "FALLBACK_ENABLED", "ROUTER_CHEAP_SHARE", "PROVIDER", "MODEL_CHEAP", "MODEL_STRONG"} {
 		t.Setenv(k, "")
 	}
 }
@@ -30,6 +30,41 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if c.CheapShareOn {
 		t.Error("ROUTER_CHEAP_SHARE should be off by default")
+	}
+	if c.Provider != "mock" || c.ProviderURL != "http://localhost:9000" {
+		t.Errorf("want the mock provider by default: %s %s", c.Provider, c.ProviderURL)
+	}
+}
+
+func TestLoadConfigRealProvider(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("PROVIDER", "real")
+	t.Setenv("PROVIDER_API_KEY", "sk-secret-value")
+	_, err := loadConfig()
+	if err == nil || !strings.Contains(err.Error(), "MODEL_CHEAP") {
+		t.Errorf("want MODEL_CHEAP error, got %v", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "sk-secret-value") {
+		t.Error("config error leaks the API key")
+	}
+
+	t.Setenv("PROVIDER_API_KEY", "")
+	t.Setenv("MODEL_CHEAP", "gpt-4o-mini")
+	t.Setenv("MODEL_STRONG", "gpt-4o")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "PROVIDER_API_KEY") {
+		t.Errorf("want PROVIDER_API_KEY error, got %v", err)
+	}
+
+	t.Setenv("PROVIDER_API_KEY", "sk-secret-value")
+	c, err := loadConfig()
+	if err != nil || c.ProviderURL != "https://api.openai.com/v1" || c.ModelCheap != "gpt-4o-mini" {
+		t.Errorf("valid real config: %+v err=%v", c, err)
+	}
+
+	clearConfigEnv(t)
+	t.Setenv("PROVIDER", "openai")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "PROVIDER") {
+		t.Errorf("want PROVIDER error, got %v", err)
 	}
 }
 

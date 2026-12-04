@@ -14,8 +14,11 @@ import (
 // backend) are still read in their new* functions until #30.
 type config struct {
 	Port            string
+	Provider        string // mock | real
 	ProviderURL     string
 	ProviderAPIKey  string
+	ModelCheap      string // real provider model names for cheap / strong
+	ModelStrong     string
 	ProviderTimeout time.Duration // one provider attempt
 	RequestTimeout  time.Duration // whole provider step, including retries
 	ShutdownTimeout time.Duration
@@ -37,10 +40,18 @@ func loadConfig() (config, error) {
 	ms := func(key string, def int) time.Duration {
 		return time.Duration(parseInt(key, def, &errs)) * time.Millisecond
 	}
+	provider := env("PROVIDER", "mock")
+	defURL := "http://localhost:9000"
+	if provider == "real" {
+		defURL = "https://api.openai.com/v1"
+	}
 	c := config{
 		Port:            env("PORT", "8080"),
-		ProviderURL:     env("PROVIDER_URL", "http://localhost:9000"),
+		Provider:        provider,
+		ProviderURL:     env("PROVIDER_URL", defURL),
 		ProviderAPIKey:  os.Getenv("PROVIDER_API_KEY"),
+		ModelCheap:      os.Getenv("MODEL_CHEAP"),
+		ModelStrong:     os.Getenv("MODEL_STRONG"),
 		ProviderTimeout: ms("PROVIDER_TIMEOUT_MS", 30000),
 		RequestTimeout:  ms("REQUEST_TIMEOUT_MS", 60000),
 		ShutdownTimeout: ms("SHUTDOWN_TIMEOUT_MS", 20000),
@@ -69,6 +80,18 @@ func (c config) validate() []error {
 	}
 	if u, err := url.Parse(c.ProviderURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		errs = append(errs, fmt.Errorf("PROVIDER_URL %q must look like http://host:port", c.ProviderURL))
+	}
+	switch c.Provider {
+	case "mock":
+	case "real":
+		if c.ProviderAPIKey == "" {
+			errs = append(errs, errors.New("PROVIDER=real requires PROVIDER_API_KEY"))
+		}
+		if c.ModelCheap == "" || c.ModelStrong == "" {
+			errs = append(errs, errors.New("PROVIDER=real requires MODEL_CHEAP and MODEL_STRONG"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("PROVIDER %q must be mock or real", c.Provider))
 	}
 	if c.ProviderTimeout <= 0 {
 		errs = append(errs, errors.New("PROVIDER_TIMEOUT_MS must be > 0"))
