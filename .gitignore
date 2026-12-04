@@ -20,6 +20,9 @@ __pycache__/
 
 # Secrets & local
 .env
+.env.*
+*.env
+!.env.example
 *.pem
 .DS_Store
 .idea/

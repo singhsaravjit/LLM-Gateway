@@ -91,7 +91,14 @@ func main() {
 	}
 	// One Resilient client shared by the direct path and the queue workers, so
 	// both get retries, breakers and fallback.
-	prov := provider.NewResilient(provider.NewHTTP(cfg.ProviderURL, cfg.ProviderAPIKey, cfg.ProviderTimeout),
+	var base provider.Client = provider.NewHTTP(cfg.ProviderURL, cfg.ProviderAPIKey, cfg.ProviderTimeout)
+	if cfg.Provider == "real" {
+		base = provider.NewReal(cfg.ProviderURL, cfg.ProviderAPIKey, cfg.ModelCheap, cfg.ModelStrong, cfg.ProviderTimeout)
+		log.Info("provider", "type", "real", "url", cfg.ProviderURL, "cheap", cfg.ModelCheap, "strong", cfg.ModelStrong)
+	} else {
+		log.Info("provider", "type", "mock", "url", cfg.ProviderURL)
+	}
+	prov := provider.NewResilient(base,
 		provider.ResilientConfig{MaxAttempts: cfg.RetryAttempts, BaseBackoff: cfg.RetryBase, MaxBackoff: cfg.RetryMax,
 			BreakerFailures: cfg.BreakerFailures, BreakerOpenFor: cfg.BreakerOpen, Fallback: cfg.FallbackEnabled}, reg)
 	log.Info("provider resilience", "attempts", cfg.RetryAttempts, "base_backoff", cfg.RetryBase.String(),
