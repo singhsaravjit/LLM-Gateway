@@ -45,7 +45,8 @@ type server struct {
 	coalesce   *cache.Coalescer // CACHE_COALESCE; groups identical in-flight misses
 	router     router.Router
 	provider   provider.Client
-	queue      queue.Queue // nil when QUEUE_ENABLED=false
+	cost       func(model string, u api.Usage) float64 // mock or real pricing
+	queue      queue.Queue                             // nil when QUEUE_ENABLED=false
 	pacer      queue.Pacer
 	metrics    *metrics.Registry
 	log        *slog.Logger
@@ -92,9 +93,12 @@ func main() {
 	// One Resilient client shared by the direct path and the queue workers, so
 	// both get retries, breakers and fallback.
 	var base provider.Client = provider.NewHTTP(cfg.ProviderURL, cfg.ProviderAPIKey, cfg.ProviderTimeout)
+	cost := provider.Cost
 	if cfg.Provider == "real" {
 		base = provider.NewReal(cfg.ProviderURL, cfg.ProviderAPIKey, cfg.ModelCheap, cfg.ModelStrong, cfg.ProviderTimeout)
-		log.Info("provider", "type", "real", "url", cfg.ProviderURL, "cheap", cfg.ModelCheap, "strong", cfg.ModelStrong)
+		cost = provider.NewRealPricing(cfg.ModelCheap, cfg.ModelStrong, cfg.PriceCheap, cfg.PriceStrong).Cost
+		log.Info("provider", "type", "real", "url", cfg.ProviderURL, "cheap", cfg.ModelCheap, "strong", cfg.ModelStrong,
+			"cheap_usd_per_1m", cfg.PriceCheap, "strong_usd_per_1m", cfg.PriceStrong)
 	} else {
 		log.Info("provider", "type", "mock", "url", cfg.ProviderURL)
 	}
@@ -124,6 +128,7 @@ func main() {
 		coalesce:   coalescer,
 		router:     router.New(cfg.MaxCheapChars, cfg.CheapShare, cfg.CheapShareOn),
 		provider:   prov,
+		cost:       cost,
 		queue:      q,
 		pacer:      pacer,
 		metrics:    reg,
@@ -228,7 +233,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if hit {
 			// The hit cost nothing; what it saved is what the provider
 			// would have charged for the same usage.
-			s.finish(w, reqID, key, team, model, "HIT", resp, 0, provider.Cost(model, resp.Usage), start)
+			s.finish(w, reqID, key, team, model, "HIT", resp, 0, s.cost(model, resp.Usage), start)
 			return
 		}
 		cacheStatus = "MISS"
@@ -307,10 +312,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if outcome != cache.Fetched {
 		// Another request paid for this answer; this one waited for it.
-		s.finish(w, reqID, key, team, used, "COALESCED", resp, 0, provider.Cost(used, resp.Usage), start)
+		s.finish(w, reqID, key, team, used, "COALESCED", resp, 0, s.cost(used, resp.Usage), start)
 		return
 	}
-	cost := provider.Cost(used, resp.Usage)
+	cost := s.cost(used, resp.Usage)
 	s.recordSpend(ctx, reqID, team, cost)
 	s.finish(w, reqID, key, team, used, cacheStatus, resp, cost, 0, start)
 }

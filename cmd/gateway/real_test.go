@@ -14,6 +14,23 @@ import (
 	"github.com/singhsaravjit/llm-gateway/internal/provider"
 )
 
+func TestRealPricingSetsCostHeader(t *testing.T) {
+	s, _ := newTestServer(true, cache.CoalesceOff)
+	s.cost = provider.NewRealPricing("small", "big",
+		provider.Price{InPerM: 0.15, OutPerM: 0.60}, provider.Price{InPerM: 2.50, OutPerM: 10}).Cost
+	// testUsage is 100 in, 200 out on the cheap model: (100*0.15 + 200*0.60) / 1M
+	if got := send(t, s).Header().Get(api.HeaderCostUSD); got != "0.000135" {
+		t.Errorf("miss X-Cost-USD = %s, want 0.000135", got)
+	}
+	if got := metric(t, s, `cost_saved_usd_total{model="cheap"}`); got != 0 {
+		t.Errorf("nothing saved yet, got %v", got)
+	}
+	send(t, s) // cache hit: free, and saves the real price
+	if got := metric(t, s, `cost_saved_usd_total{model="cheap"}`); got < 0.000134 || got > 0.000136 {
+		t.Errorf("cost_saved_usd_total = %v, want 0.000135", got)
+	}
+}
+
 // The provider echoes the key in its error; the gateway must not log it or
 // send it to the client.
 func TestRealProviderKeyNotLogged(t *testing.T) {

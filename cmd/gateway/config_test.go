@@ -9,7 +9,8 @@ import (
 func clearConfigEnv(t *testing.T) {
 	for _, k := range []string{"PORT", "PROVIDER_URL", "PROVIDER_API_KEY", "PROVIDER_TIMEOUT_MS", "REQUEST_TIMEOUT_MS",
 		"SHUTDOWN_TIMEOUT_MS", "ROUTER_MAX_CHEAP_CHARS", "CACHE_ENABLED", "CACHE_TTL_SECONDS", "RETRY_MAX_ATTEMPTS",
-		"RETRY_BASE_BACKOFF_MS", "RETRY_MAX_BACKOFF_MS", "BREAKER_FAILURE_THRESHOLD", "BREAKER_OPEN_MS", "FALLBACK_ENABLED", "ROUTER_CHEAP_SHARE", "PROVIDER", "MODEL_CHEAP", "MODEL_STRONG"} {
+		"RETRY_BASE_BACKOFF_MS", "RETRY_MAX_BACKOFF_MS", "BREAKER_FAILURE_THRESHOLD", "BREAKER_OPEN_MS", "FALLBACK_ENABLED", "ROUTER_CHEAP_SHARE", "PROVIDER", "MODEL_CHEAP", "MODEL_STRONG",
+		"PRICE_CHEAP_IN_PER_M", "PRICE_CHEAP_OUT_PER_M", "PRICE_STRONG_IN_PER_M", "PRICE_STRONG_OUT_PER_M"} {
 		t.Setenv(k, "")
 	}
 }
@@ -56,9 +57,26 @@ func TestLoadConfigRealProvider(t *testing.T) {
 	}
 
 	t.Setenv("PROVIDER_API_KEY", "sk-secret-value")
+	_, err = loadConfig()
+	for _, k := range []string{"PRICE_CHEAP_IN_PER_M", "PRICE_CHEAP_OUT_PER_M", "PRICE_STRONG_IN_PER_M", "PRICE_STRONG_OUT_PER_M"} {
+		if err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("want %s error, got %v", k, err)
+		}
+	}
+
+	t.Setenv("PRICE_CHEAP_IN_PER_M", "0.15")
+	t.Setenv("PRICE_CHEAP_OUT_PER_M", "0.60")
+	t.Setenv("PRICE_STRONG_IN_PER_M", "2.50")
+	t.Setenv("PRICE_STRONG_OUT_PER_M", "10")
 	c, err := loadConfig()
-	if err != nil || c.ProviderURL != "https://api.openai.com/v1" || c.ModelCheap != "gpt-4o-mini" {
+	if err != nil || c.ProviderURL != "https://api.openai.com/v1" || c.ModelCheap != "gpt-4o-mini" ||
+		c.PriceCheap.OutPerM != 0.60 || c.PriceStrong.InPerM != 2.50 {
 		t.Errorf("valid real config: %+v err=%v", c, err)
+	}
+
+	t.Setenv("PRICE_STRONG_OUT_PER_M", "-1")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "PRICE_STRONG_OUT_PER_M") {
+		t.Errorf("want PRICE_STRONG_OUT_PER_M error for a negative price, got %v", err)
 	}
 
 	clearConfigEnv(t)
