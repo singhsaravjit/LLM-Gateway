@@ -1,0 +1,1 @@
+length_s=45 down_at_s=9.862 up_at_s=24.862
