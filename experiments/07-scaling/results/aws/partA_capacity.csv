@@ -1,0 +1,5 @@
+nodes,max_sustainable_rps,first_failing_rps,cpu_gateway_avg,cpu_gateway_busiest_task,cpu_redis_avg,cpu_redis_max,cpu_mock_avg,cpu_mock_max,t0_epoch,t1_epoch
+1,529,567,82,100,3,4,12,13,1796499391,1796499838
+2,1058,1164,75,100,6,7,22,24,1796500352,1796500560
+4,1587,1904,52,100,4,6,12,35,1796501103,1796501229
+8,2116,3174,55,99,17,20,18,45,1796501743,1796501828
