@@ -34,6 +34,7 @@ Change **one setting at a time** and always compare against the baseline
 | 3 | Preliminary results, local (3 repeats) — [RESULTS](03-ratelimit/RESULTS.md) |
 | 4 | Preliminary results, local (1 run per case) — [RESULTS](04-redis-failure/RESULTS.md) |
 | 5 | Preliminary results, local (2 repeats steady, 1 burst) — [RESULTS](05-queueing/RESULTS.md) |
+| 6 | Preliminary results, local (3 repeats routing, 1 run per failover case) — [RESULTS](06-routing-failover/RESULTS.md) |
 
 All of them are to be repeated on ECS once the AWS stack (#21, #22) is up.
 

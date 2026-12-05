@@ -6,7 +6,8 @@
 # No Redis needed: 1 gateway node with in-memory limiter and budget, cache off
 # (every request reaches the provider), queue off (no pacer), 50 API keys with
 # a high per-key limit. Mock: cheap 800 ± 300 ms, strong 2.5x slower, no
-# provider rate limit. Open loop at RPS (20) for DUR (10s); the prompts are
+# provider rate limit. Open loop at RPS (20) for DUR (10s, FB_DUR 30s for the
+# failover sweep); the prompts are
 # "req-0", "req-1", ... so every run sends the same request mix.
 # Gateway resilience is the default: 3 attempts per model, 100 ms base backoff,
 # breaker opens after 5 consecutive failures for 10 s.
@@ -19,11 +20,12 @@
 # Per-request CSVs go to results/raw/, breaker samples to results/timeline/.
 # Env overrides: PARTS ("cost failover timeline"), RPS, DUR, REPS (3), SHARES,
 # ERROR_RATES, FB_REPS (1), TL_LEN (45), DOWN_AT (10), UP_AT (25), OUT (results dir).
-# Whole run takes about 9 minutes.
+# Whole run takes about 10 minutes.
 source "$(dirname "$0")/../tools/common.sh"
 RESULTS="${OUT:-$ROOT/experiments/06-routing-failover/results}"
 mkdir -p "$RESULTS/logs" "$RESULTS/raw" "$RESULTS/timeline"
 PARTS="${PARTS:-cost failover timeline}"; RPS="${RPS:-20}"; DUR="${DUR:-10s}"; REPS="${REPS:-3}"
+FB_DUR="${FB_DUR:-30s}" # a few 10 s breaker cycles, so a 50% error rate is not just "opened once"
 SHARES="${SHARES:-0 0.25 0.5 0.75 1}"; ERROR_RATES="${ERROR_RATES:-0 0.1 0.5 1}"; FB_REPS="${FB_REPS:-1}"
 TL_LEN="${TL_LEN:-45}"; DOWN_AT="${DOWN_AT:-10}"; UP_AT="${UP_AT:-25}"
 MOCK_ENV="LATENCY_MS_MEAN=800 LATENCY_MS_JITTER=300 RATE_LIMIT_RPS=0"
@@ -80,7 +82,7 @@ if [[ " $PARTS " == *" failover "* ]]; then
         # shellcheck disable=SC2086
         start_mock $MOCK_ENV STRONG_ERROR_RATE=$rate CHEAP_ERROR_RATE=0
         name="err$rate-fb$fb-r$rep"
-        out=$("$BIN/loadgen" -nodes "$NODES" -shape "$RPS:$DUR" -keys 50 -timeout 60s -out "$RESULTS/raw/$name")
+        out=$("$BIN/loadgen" -nodes "$NODES" -shape "$RPS:$FB_DUR" -keys 50 -timeout 60s -out "$RESULTS/raw/$name")
         retries=$(awk -v a="$(metric 'provider_retries_total{model="strong"}')" -v b="$(metric 'provider_retries_total{model="cheap"}')" 'BEGIN{print a+b}')
         fbs=$(metric 'provider_fallbacks_total{from="strong",to="cheap"}')
         opens=$(metric 'breaker_opens_total{model="strong"}')
