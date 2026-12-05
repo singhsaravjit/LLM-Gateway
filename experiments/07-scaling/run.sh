@@ -120,7 +120,11 @@ apply() {
   TARGET=$(terraform -chdir="$TF" output -raw alb_url)
   local running
   running=$(aws_q ecs describe-services --cluster "$CLUSTER" --services gateway --query 'services[0].runningCount')
-  [ "$running" = "$n" ] || { echo "expected $n gateway tasks, found $running" >&2; exit 1; }
+  if [ "$auto" = true ]; then # the autoscaler may already have moved the count; Part B records it from here
+    [ "$running" -ge 1 ] || { echo "no gateway task running" >&2; exit 1; }
+  else
+    [ "$running" = "$n" ] || { echo "expected $n gateway tasks, found $running" >&2; exit 1; }
+  fi
   for _ in 1 2 3 4 5; do curl -s -o /dev/null --max-time 20 "$TARGET/healthz" || true; done # warm-up
 }
 
@@ -253,12 +257,16 @@ partB() {
   local c1=${C1:-}
   [ -z "$c1" ] && [ -f "$OUT/partA_capacity.csv" ] && c1=$(awk -F, '$1==1 {print $2}' "$OUT/partA_capacity.csv")
   [ -n "$c1" ] && [ "$c1" != 0 ] || { echo "partB needs one node's capacity: run partA first or set C1=<rps>" >&2; exit 1; }
-  # Target: half of one task's capacity per task, in requests per MINUTE (the ALB metric's unit).
-  # High load = 3 x one task's capacity, so the autoscaler should settle near 6 tasks (max 8).
+  # Load and target as multiples of one task's capacity C1. The target is in requests per MINUTE
+  # (the ALB metric's unit). The ALB only counts requests that reach it: in the first attempt
+  # (surge 3x C1, target 0.5x C1) the overloaded task slowed down, client connections piled up
+  # on the load generator, most requests never reached the ALB, the per-task count stayed under
+  # the target and nothing scaled (results/aws/partB_attempt1/). So: a smaller surge, and a target
+  # well under what even an overloaded task still serves. Expect ~1.5 / 0.25 = 6 tasks.
   local low high target
-  low=$(python3 -c "print(max(1, round($c1 * 0.3)))")
-  high=$(python3 -c "print(round($c1 * 3))")
-  target=$(python3 -c "print(round($c1 * 0.5 * 60))")
+  low=$(python3 -c "print(max(1, round($c1 * ${B_LOW_X:-0.2})))")
+  high=$(python3 -c "print(round($c1 * ${B_HIGH_X:-1.5}))")
+  target=$(python3 -c "print(round($c1 * ${B_TARGET_X:-0.25} * 60))")
   local lo_s=${B_LOW_S:-180} hi_s=${B_HIGH_S:-600} dn_s=${B_DROP_S:-1200}
   apply 1 true -var autoscaling_min=1 -var autoscaling_max=8 -var scaling_metric=requests \
     -var "requests_per_target=$target" -var scale_out_cooldown=60 -var scale_in_cooldown=120
