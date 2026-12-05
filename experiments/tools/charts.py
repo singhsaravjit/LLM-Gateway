@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Charts for Experiments 3, 4 and 5 from the run scripts' CSVs.
+"""Charts for Experiments 3, 4, 5 and 6 from the run scripts' CSVs.
 
     pip install matplotlib
     python3 experiments/tools/charts.py            # all experiments with results
@@ -21,6 +21,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 RESULTS = "results/aws" if "--aws" in sys.argv else "results"
 WHERE = " · AWS" if "--aws" in sys.argv else " · local"
@@ -249,9 +250,158 @@ def burst_fig(d, kind, secs, fname, title):
     print("wrote", os.path.relpath(os.path.join(d, fname), ROOT))
 
 
+def exp6():
+    d = os.path.join(ROOT, "experiments/06-routing-failover", RESULTS)
+    path = os.path.join(d, "summary.csv")
+    if os.path.exists(path):
+        by = defaultdict(list)
+        for r in read(path):
+            by[float(r["share"]) * 100].append(r)
+        xs = sorted(by)
+
+        fig, ax = plt.subplots(figsize=(6, 3.4))
+        cost = [[float(r["cost_per_1k_usd"]) for r in by[x]] for x in xs]
+        means = [statistics.mean(c) for c in cost]
+        ax.errorbar(xs, means, yerr=[[m - min(c) for m, c in zip(means, cost)], [max(c) - m for m, c in zip(means, cost)]],
+                    color=BLUE, marker="o", markersize=6, capsize=3, elinewidth=1)
+        for x, m in [(xs[0], means[0]), (xs[-1], means[-1])]:
+            ax.annotate(f"${m:.2f}", (x, m), xytext=(0, 9), textcoords="offset points", ha="center", color=TEXT, fontsize=8)
+        if means[0] > 0:
+            ax.text(0.98, 0.9, f"all cheap = {100 * (1 - means[-1] / means[0]):.0f}% cheaper than all strong",
+                    transform=ax.transAxes, ha="right", color=TEXT2, fontsize=8)
+        ax.set_xticks(xs, [f"{x:.0f}%" for x in xs])
+        ax.set_xlim(-8, 108)
+        ax.set_ylim(bottom=0, top=max(means) * 1.2)
+        ax.set_xlabel("Requests routed to cheap (ROUTER_CHEAP_SHARE)")
+        ax.set_ylabel("Cost per 1,000 requests (USD)")
+        ax.set_title("Exp 6a · Cost vs cheap-model share (mock prices, cache off)" + WHERE, loc="left")
+        save(fig, os.path.join(d, "routing_cost.png"))
+
+        fig, ax = plt.subplots(figsize=(6, 3.4))
+        ends = []
+        for col, color, marker, ls, name in [("p50_ms", BLUE, "o", "-", "p50"), ("p95_ms", ORANGE, "s", "--", "p95"),
+                                             ("p99_ms", AQUA, "^", ":", "p99")]:
+            ys = [statistics.mean(float(r[col]) for r in by[x]) / 1000 for x in xs]
+            ax.plot(xs, ys, color=color, marker=marker, markersize=6, linestyle=ls, label=name)
+            ends.append((xs[-1], ys[-1], f"{name}  {ys[-1]:.1f} s"))
+        ly = None
+        for x, y, text in sorted(ends, key=lambda e: e[1]):  # nudge labels apart
+            ly = y if ly is None else max(y, ly + 0.3)
+            ax.annotate(text, (x, y), xytext=(x + 4, ly), textcoords="data", va="center", color=TEXT, fontsize=8)
+        ax.set_xticks(xs, [f"{x:.0f}%" for x in xs])
+        ax.set_xlim(-8, 125)
+        ax.set_ylim(bottom=0)
+        ax.legend(frameon=False, fontsize=8, loc="upper right")
+        ax.set_xlabel("Requests routed to cheap (ROUTER_CHEAP_SHARE)")
+        ax.set_ylabel("Latency of successful requests (s)")
+        ax.set_title("Exp 6a · Latency vs cheap-model share" + WHERE, loc="left")
+        save(fig, os.path.join(d, "routing_latency.png"))
+
+    path = os.path.join(d, "failover.csv")
+    if os.path.exists(path):
+        rows = read(path)
+        fig, axes = plt.subplots(1, 3, figsize=(10, 3.2))
+        panels = [("error_pct", 1, "Client-visible errors (%)"), ("p99_ms", 1000, "p99 latency of successes (s)"),
+                  ("cost_per_1k_ok_usd", 1, "Cost per 1,000 answers (USD)")]
+        for ax, (col, div, ylabel) in zip(axes, panels):
+            for fb, color, marker, ls, name in [("true", BLUE, "s", "-", "Fallback on"), ("false", ORANGE, "o", "--", "Fallback off")]:
+                agg = defaultdict(list)
+                for r in rows:  # no successes = no latency or cost per answer
+                    if r["fallback"] == fb and r[col] != "" and (col == "error_pct" or r["ok"] != "0"):
+                        agg[float(r["strong_error_rate"]) * 100].append(float(r[col]) / div)
+                pts = sorted((x, statistics.mean(v)) for x, v in agg.items())
+                if pts:
+                    ax.plot([p[0] for p in pts], [p[1] for p in pts], color=color, marker=marker, markersize=6,
+                            linestyle=ls, label=name)
+            ax.set_xticks([0, 10, 50, 100], ["0", "10", "50", "100"])
+            ax.set_xlabel("Errors injected into strong (%)")
+            ax.set_ylabel(ylabel)
+            ax.set_ylim(bottom=0)
+        axes[0].set_title("Errors the client sees", loc="left")
+        axes[1].set_title("Tail latency", loc="left")
+        axes[2].set_title("Cost (fallbacks billed as cheap)", loc="left")
+        handles, labels = axes[0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="lower center", ncol=2, frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.01))
+        fig.suptitle("Exp 6b · All traffic to strong, injected strong errors, fallback on vs off" + WHERE, x=0.01,
+                     ha="left", fontweight="bold", fontsize=10, color=TEXT)
+        fig.tight_layout(rect=(0, 0.06, 1, 1))
+        fig.savefig(os.path.join(d, "failover.png"), facecolor="white")
+        plt.close(fig)
+        print("wrote", os.path.relpath(os.path.join(d, "failover.png"), ROOT))
+
+    runs = [fb for fb in ("true", "false") if os.path.exists(os.path.join(d, "raw", f"timeline-fb{fb}.csv"))]
+    if runs:
+        exp6_timeline(d, runs)
+
+
+def exp6_timeline(d, runs):
+    """Per second by send time (top) and every request's latency (bottom), fallback on vs off."""
+    fig, axes = plt.subplots(2, len(runs), figsize=(4.8 * len(runs), 5.6), sharex=True, squeeze=False,
+                             gridspec_kw={"height_ratios": [1, 1.2]})
+    for col, fb in enumerate(runs):
+        name = f"timeline-fb{fb}"
+        rows = read(os.path.join(d, "raw", f"{name}.csv"))
+        kv = dict(x.split("=") for x in open(os.path.join(d, "timeline", f"{name}-fault.txt")).read().split())
+        length, down, up = int(kv["length_s"]), float(kv["down_at_s"]), float(kv["up_at_s"])
+        rps = len(rows) / length
+        top, bot = axes[0][col], axes[1][col]
+        strong, cheap, err = ([0] * length for _ in range(3))
+        for r in rows:
+            t = int(r["start_ms"]) // 1000
+            if t < length:
+                (err if r["status"] != "200" else cheap if r["model"] == "cheap" else strong)[t] += 1
+        t = [s + 0.5 for s in range(length)]  # bin centres
+        for ax in (top, bot):
+            ax.axvspan(down, up, color=GRID, alpha=0.7, linewidth=0)
+        top.text((down + up) / 2, 0.93, "strong down", transform=top.get_xaxis_transform(), ha="center", va="top",
+                 color=TEXT2, fontsize=8)
+        top.plot(t, strong, color=BLUE, label="200 via strong")
+        top.plot(t, cheap, color=AQUA, linestyle=":", label="200 via cheap (fallback)")
+        top.plot(t, err, color=ORANGE, linestyle="--", label="Error (502)")
+        top.set_title(f"Fallback {'on' if fb == 'true' else 'off'}: requests by send time", loc="left")
+        top.set_ylim(bottom=0)
+
+        for model, color, marker, lab in [("strong", BLUE, "o", "via strong"), ("cheap", AQUA, "^", "via cheap"),
+                                          (None, ORANGE, "x", "error")]:
+            pts = [(int(r["start_ms"]) / 1000, float(r["latency_ms"]) / 1000) for r in rows
+                   if (r["status"] != "200" if model is None else r["status"] == "200" and r["model"] == model)]
+            if pts:
+                bot.scatter([p[0] for p in pts], [p[1] for p in pts], s=8, color=color, marker=marker, linewidths=0.8,
+                            label=lab, alpha=0.8)
+        # strong breaker not closed (open or half-open probe) as a strip along the top
+        br = read(os.path.join(d, "timeline", f"{name}-breaker.csv"))
+        start = None
+        for b in br + [{"t_ms": str(length * 1000), "strong": "0"}]:
+            ts = int(b["t_ms"]) / 1000
+            if b["strong"] in ("1", "2") and start is None:
+                start = ts
+            elif b["strong"] not in ("1", "2") and start is not None:
+                bot.axvspan(start, ts, ymin=0.95, ymax=1, color=TEXT2, linewidth=0)
+                start = None
+        bot.set_ylim(bottom=0, top=bot.get_ylim()[1] * 1.08)
+        bot.set_title("Latency of each request", loc="left")
+        bot.set_xlabel("Seconds (send time)")
+        bot.set_xlim(0, length)
+    axes[0][0].set_ylabel("Requests / s")
+    axes[1][0].set_ylabel("Latency (s)")
+    h1, l1 = axes[0][0].get_legend_handles_labels()
+    h1.append(Patch(color=TEXT2))
+    l1.append("Strong breaker open (strip above latency)")
+    fig.legend(h1, l1, loc="lower center", ncol=4, frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.01))
+    fig.suptitle(f"Exp 6b · Failover timeline: strong model down for a window ({rps:.0f} rps, all to strong)" + WHERE, x=0.01,
+                 ha="left", fontweight="bold", fontsize=10, color=TEXT)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.savefig(os.path.join(d, "timeline.png"), facecolor="white")
+    plt.close(fig)
+    print("wrote", os.path.relpath(os.path.join(d, "timeline.png"), ROOT))
+
+
 if __name__ == "__main__":
-    which = [a for a in sys.argv[1:] if not a.startswith("--")] or ["3", "4", "5"]
+    which = [a for a in sys.argv[1:] if not a.startswith("--")] or ["3", "4", "5", "6"]
+    dirs = {"3": "03-ratelimit", "4": "04-redis-failure", "5": "05-queueing", "6": "06-routing-failover"}
     for w in which:
-        p = {"3": "03-ratelimit", "4": "04-redis-failure", "5": "05-queueing"}[w]
-        if os.path.exists(os.path.join(ROOT, "experiments", p, RESULTS, "summary.csv")):
+        p = dirs[w]
+        if w == "6" and os.path.isdir(os.path.join(ROOT, "experiments", p, RESULTS)):
+            exp6()  # its parts can be run separately, so no summary.csv check
+        elif os.path.exists(os.path.join(ROOT, "experiments", p, RESULTS, "summary.csv")):
             {"3": exp3, "4": exp4, "5": exp5}[w]()
