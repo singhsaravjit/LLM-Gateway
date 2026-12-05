@@ -12,7 +12,8 @@
 //	    -shape 100:30s -keys 50 -out results/run1
 //
 // -shape is a list of rate:duration steps, e.g. "150:30s,25:60s" (a burst then calm).
-// Output: <out>.csv with one row per request, and a JSON summary on stdout.
+// Output: <out>.csv with one row per request (incl. the X-Model-Used and
+// X-Cost-USD headers), and a JSON summary on stdout.
 package main
 
 import (
@@ -43,6 +44,8 @@ type record struct {
 	status    int // 0 = transport error / client timeout
 	latencyMs float64
 	errType   string
+	model     string // X-Model-Used, X-Cost-USD (Experiment 6)
+	cost      string
 }
 
 type summary struct {
@@ -114,6 +117,7 @@ func main() {
 				r := record{startMs: at.Sub(start).Milliseconds(), node: node}
 				if err == nil {
 					r.status = resp.StatusCode
+					r.model, r.cost = resp.Header.Get("X-Model-Used"), resp.Header.Get("X-Cost-USD")
 					if resp.StatusCode != 200 {
 						var e struct {
 							Error struct{ Type string } `json:"error"`
@@ -163,10 +167,10 @@ func main() {
 			log.Fatal(err)
 		}
 		w := csv.NewWriter(f)
-		_ = w.Write([]string{"start_ms", "node", "status", "latency_ms", "error_type"})
+		_ = w.Write([]string{"start_ms", "node", "status", "latency_ms", "error_type", "model", "cost_usd"})
 		for _, r := range recs {
 			_ = w.Write([]string{strconv.FormatInt(r.startMs, 10), strconv.Itoa(r.node), strconv.Itoa(r.status),
-				strconv.FormatFloat(r.latencyMs, 'f', 2, 64), r.errType})
+				strconv.FormatFloat(r.latencyMs, 'f', 2, 64), r.errType, r.model, r.cost})
 		}
 		w.Flush()
 		f.Close()
