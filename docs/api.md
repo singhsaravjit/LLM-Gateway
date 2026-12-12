@@ -94,6 +94,9 @@ line with `request_id`, `path`, `err` and `stack` is logged instead (`requests_t
 `RETRY_MAX_BACKOFF_MS` (2000), `BREAKER_FAILURE_THRESHOLD` (5 consecutive failures open a model's breaker),
 `BREAKER_OPEN_MS` (10000, then one probe request is let through), `FALLBACK_ENABLED` (default `true`; `false` for the Experiment 6 baseline).
 
+All of these are read once at startup (`cmd/gateway/config.go`); a value that doesn't parse or is out of range
+stops the gateway with an `invalid config` log line listing every bad setting.
+
 ### Routing
 
 A request can pick its model with the body's `model` field: `cheap` or `strong` forces that model, and any
