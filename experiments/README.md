@@ -35,6 +35,7 @@ Change **one setting at a time** and always compare against the baseline
 | 4 | Preliminary results, local (1 run per case) — [RESULTS](04-redis-failure/RESULTS.md) |
 | 5 | Preliminary results, local (2 repeats steady, 1 burst) — [RESULTS](05-queueing/RESULTS.md) |
 | 6 | Preliminary results, local (3 repeats routing, 1 run per failover case) — [RESULTS](06-routing-failover/RESULTS.md) |
+| 7 | AWS only: 1/2/4/8 gateway nodes (Dec 5) and autoscaling after a load step (Dec 12), 1 run each — [RESULTS](07-scaling/RESULTS.md) |
 
 All of them are to be repeated on ECS once the AWS stack (#21, #22) is up.
 
@@ -44,3 +45,8 @@ All of them are to be repeated on ECS once the AWS stack (#21, #22) is up.
 `python3 experiments/tools/charts.py 3 4 5 --aws`. `DRY_RUN=1` runs the same code against local processes
 first (results in the git-ignored `results/aws-dryrun/`). Exp 4 on AWS scales the Redis service to 0
 and back; the *hang* case needs direct Redis access and stays local-only.
+
+## On AWS (Exp 7)
+`experiments/07-scaling/run.sh partA|partB|all` changes the node count and autoscaling with `terraform apply`
+itself, so it only needs the stack deployed; results go to `experiments/07-scaling/results/aws/`, tables and
+charts with `python3 experiments/07-scaling/analyze.py`. Same `DRY_RUN=1` local check as above.
