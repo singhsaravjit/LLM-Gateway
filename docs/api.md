@@ -26,6 +26,7 @@ Error body: `{"error": {"type": "...", "message": "..."}}`
 | 401    | `bad_request`     | missing API key                           |
 | 402    | `budget_exceeded` | team over its monthly budget (cache hits are still served) |
 | 429    | `rate_limited`    | per-key limit hit (has `Retry-After`)     |
+| 500    | `internal_error`  | bug in the gateway (a recovered panic)    |
 | 502    | `upstream_error`  | provider failed after retries/fallback    |
 | 503    | `queue_full`      | backpressure: overflow queue is full      |
 | 503    | `limiter_unavailable` | Redis down and `RATELIMIT_FAIL_MODE=closed` (has `Retry-After`) |
@@ -52,8 +53,25 @@ Design and rationale: [`docs/design/queue-and-budgets.md`](design/queue-and-budg
 
 ```json
 {"msg":"request","request_id":"…","api_key":"****abcd","team":"…","model":"cheap",
- "cache":"HIT","tokens":188,"cost_usd":0,"cost_saved_usd":0.000055,"latency_ms":12}
+ "cache":"HIT","tokens":188,"cost_usd":0,"cost_saved_usd":0.000055,"latency_ms":12,"queue_wait_ms":0}
 ```
+
+| Field | Meaning |
+|---|---|
+| `request_id` | `X-Request-ID` from the client, or a generated 16-hex-char ID (also sent back in the response header) |
+| `api_key` | last 4 characters of the key, the rest masked |
+| `team` | `X-Team-ID`, or the API key when it is not set |
+| `model` | model that actually answered (same as `X-Model-Used`; differs from the routed model after a fallback) |
+| `cache` | `HIT`, `MISS`, `BYPASS` or `COALESCED` (same as `X-Cache`) |
+| `tokens` | `usage.total_tokens` of the response |
+| `cost_usd` | what this request was charged (0 for `HIT` and `COALESCED`) |
+| `cost_saved_usd` | for `HIT` and `COALESCED`, what the provider would have charged |
+| `latency_ms` | time in the gateway, from receiving the request to writing the response |
+| `queue_wait_ms` | time in the overflow queue, from submit until the worker's answer (includes that provider call, like `queue_wait_seconds`); 0 when the request was not queued |
+
+The line is written only for successful (200) responses; errors are counted in `requests_total{result=…}`.
+A panic in a handler is caught: the client gets 500 `internal_error`, and a `"msg":"panic recovered"`
+line with `request_id`, `path`, `err` and `stack` is logged instead (`requests_total{result="internal_error"}`).
 
 ## Environment variables (gateway)
 

@@ -138,14 +138,9 @@ func main() {
 		go s.reportQueueDepth()
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/chat/completions", s.handleChat)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
-	mux.Handle("GET /metrics", s.metrics.Handler())
-
 	addr := ":" + cfg.Port
 	log.Info("gateway listening", "addr", addr)
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second}
 
 	// ECS sends SIGTERM when a task is replaced; Ctrl+C sends an interrupt locally.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -171,14 +166,20 @@ func main() {
 	log.Info("gateway stopped")
 }
 
+// routes is the gateway's HTTP handler. Only the chat endpoint gets a request
+// ID (as before); panic recovery covers everything.
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("POST /v1/chat/completions", withRequestID(http.HandlerFunc(s.handleChat)))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	mux.Handle("GET /metrics", s.metrics.Handler())
+	return s.recoverPanic(mux)
+}
+
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ctx := r.Context()
-	reqID := r.Header.Get(api.HeaderRequestID)
-	if reqID == "" {
-		reqID = newID()
-	}
-	w.Header().Set(api.HeaderRequestID, reqID)
+	reqID := requestID(w, r)
 
 	key := strings.TrimPrefix(r.Header.Get(api.HeaderAPIKey), "Bearer ")
 	if key == "" {
@@ -233,7 +234,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if hit {
 			// The hit cost nothing; what it saved is what the provider
 			// would have charged for the same usage.
-			s.finish(w, reqID, key, team, model, "HIT", resp, 0, s.cost(model, resp.Usage), start)
+			s.finish(w, reqID, key, team, model, "HIT", resp, 0, s.cost(model, resp.Usage), start, 0)
 			return
 		}
 		cacheStatus = "MISS"
@@ -260,8 +261,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// requests in flight share one provider call (CACHE_COALESCE). fetch
 	// stores the answer before returning, so waiters on other nodes find it
 	// in the cache.
+	var queueWait time.Duration // only set when this request's own fetch went through the queue
 	fetch := func(fctx context.Context) (*api.ChatResponse, error) {
-		resp, err := s.callProvider(fctx, reqID, model, &req)
+		resp, wait, err := s.callProvider(fctx, reqID, model, &req)
+		queueWait = wait
 		// A fallback answer is not what the routed model would have said, so it
 		// is not cached under that model's key (other nodes' waiters then fetch
 		// for themselves once their wait runs out).
@@ -312,12 +315,12 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if outcome != cache.Fetched {
 		// Another request paid for this answer; this one waited for it.
-		s.finish(w, reqID, key, team, used, "COALESCED", resp, 0, s.cost(used, resp.Usage), start)
+		s.finish(w, reqID, key, team, used, "COALESCED", resp, 0, s.cost(used, resp.Usage), start, 0)
 		return
 	}
 	cost := s.cost(used, resp.Usage)
 	s.recordSpend(ctx, reqID, team, cost)
-	s.finish(w, reqID, key, team, used, cacheStatus, resp, cost, 0, start)
+	s.finish(w, reqID, key, team, used, cacheStatus, resp, cost, 0, start, queueWait)
 }
 
 // modelUsed is the model that actually answered. After a fallback
@@ -330,7 +333,7 @@ func modelUsed(routed string, resp *api.ChatResponse) string {
 	return routed
 }
 
-func (s *server) finish(w http.ResponseWriter, reqID, key, team, model, cacheStatus string, resp *api.ChatResponse, cost, saved float64, start time.Time) {
+func (s *server) finish(w http.ResponseWriter, reqID, key, team, model, cacheStatus string, resp *api.ChatResponse, cost, saved float64, start time.Time, queueWait time.Duration) {
 	lat := time.Since(start)
 	w.Header().Set(api.HeaderCache, cacheStatus)
 	w.Header().Set(api.HeaderModel, model)
@@ -347,7 +350,7 @@ func (s *server) finish(w http.ResponseWriter, reqID, key, team, model, cacheSta
 	// One structured log line per request (schema: docs/api.md).
 	s.log.Info("request", "request_id", reqID, "api_key", mask(key), "team", team, "model", model,
 		"cache", cacheStatus, "tokens", resp.Usage.TotalTokens, "cost_usd", cost, "cost_saved_usd", saved,
-		"latency_ms", lat.Milliseconds())
+		"latency_ms", lat.Milliseconds(), "queue_wait_ms", queueWait.Milliseconds())
 }
 
 // recordSpend charges the team. A failed write is logged with the amount so
@@ -414,26 +417,32 @@ func newBudget(log *slog.Logger, client *redis.Client) (budget.Tracker, error) {
 // (pacer) has room. When it doesn't, or the provider answers 429, the request
 // waits in the overflow queue. With the queue disabled (Experiment 5 baseline)
 // every request goes straight to the provider and 429s reach the client.
-func (s *server) callProvider(ctx context.Context, reqID, model string, req *api.ChatRequest) (*api.ChatResponse, error) {
+// It also returns how long the request spent in the queue (0 if not queued),
+// measured like queue_wait_seconds: from Submit until the worker's answer.
+func (s *server) callProvider(ctx context.Context, reqID, model string, req *api.ChatRequest) (*api.ChatResponse, time.Duration, error) {
 	if s.queue == nil {
-		return s.complete(ctx, model, req)
+		resp, err := s.complete(ctx, model, req)
+		return resp, 0, err
 	}
 	if s.pacer.TryAcquire(ctx, model) {
 		resp, err := s.complete(ctx, model, req)
 		if !queue.IsRateLimited(err) {
-			return resp, err
+			return resp, 0, err
 		}
 		s.metrics.Inc("upstream_429_total", 1) // pacer allowed it but the provider disagreed: queue it
 	}
+	qStart := time.Now()
 	resp, err := s.queue.Submit(ctx, model, req)
+	wait := time.Since(qStart)
 	// Only reachable with no local fallback queue (it handles Redis outages):
 	// fail open and call the provider directly.
 	if errors.Is(err, queue.ErrUnavailable) {
 		s.metrics.Inc("queue_errors_total", 1)
 		s.log.Warn("queue unavailable, calling provider directly", "request_id", reqID, "err", err)
-		return s.complete(ctx, model, req)
+		resp, err := s.complete(ctx, model, req)
+		return resp, 0, err
 	}
-	return resp, err
+	return resp, wait, err
 }
 
 // complete calls the provider directly with a per-request timeout. Queued
