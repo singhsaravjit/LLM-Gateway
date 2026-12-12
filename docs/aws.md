@@ -81,7 +81,16 @@ Then run the experiment's `run.sh` with `TARGET` set (see each `experiments/0N-*
 
 Autoscaling is off by default because Experiments 1–6 need a fixed number of nodes. It tracks ALB requests
 per gateway task (default 3,000/min = 50 rps), since the gateway mostly waits on the provider and its CPU stays low;
-`scaling_metric = "cpu"` is the alternative. Expect scale-out ~3 minutes after load rises and scale-in ~15 minutes after it drops.
+`scaling_metric = "cpu"` is the alternative.
+
+What Experiment 7 measured ([RESULTS](../experiments/07-scaling/RESULTS.md)), and what it means for settings:
+- **Scale-out takes about 6 minutes** after a load step (5.6 min to decide, ~30 s for a task to start and pass
+  the ALB health check); **scale-in starts about 18 minutes** after the load drops and removes one task at a time.
+- **Keep headroom for surges.** In those 6 minutes an overloaded task served a third of its normal throughput
+  and 78% of requests failed. Set `autoscaling_min` above 1 and `requests_per_target` well below one task's
+  capacity (one 0.25 vCPU gateway handles about 529 rps with the mock at 50 ms).
+- **The request-count metric only sees requests that reach the ALB.** If clients time out before that, it
+  undercounts demand and may not scale at all (Experiment 7, first attempt). Keep the target low, or use `cpu`.
 
 **Monitoring on AWS:** we do not run Prometheus/Grafana in ECS (another service to deploy, secure and pay for).
 On AWS we use CloudWatch (ALB request count, latency and 5xx; ECS CPU and task counts; container logs) plus the
