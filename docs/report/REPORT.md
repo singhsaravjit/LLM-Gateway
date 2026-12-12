@@ -42,7 +42,7 @@ Main results so far (Experiments 1 and 2 on AWS, the others local):
 | Distributed rate limit (Exp. 3) | Per-node counters over-admit by **(N − 1) × 100%** (8 nodes: +697%); Redis holds the limit exactly for about 0.15 to 0.2 ms per request |
 | Redis failure (Exp. 4) | Fail open keeps serving but lets through 5× the limit; fail closed holds the limit but rejects everything; both recover within 1 s |
 | Overflow queue (Exp. 5) | A 5 s burst at 3× the provider limit: **79% → 100% success**; a queue cannot fix sustained overload |
-| Routing and failover (Exp. 6) | **[AWS / to do]** |
+| Routing and failover (Exp. 6) | Failover in about 3 s with 0 errors over a 15 s outage; all-cheap routing 94% cheaper (local) |
 | Horizontal scaling (Exp. 7) | **[AWS / to do]** |
 
 ---
@@ -60,7 +60,7 @@ client ──► ALB ──► gateway nodes (stateless, ECS autoscaled)
 ```
 
 **Request path.** Each request goes through the same steps in one gateway node
-(`cmd/gateway/main.go`):
+(`cmd/gateway/server.go`):
 
 1. **Rate limit** by API key (token bucket in Redis). Over the limit: `429`.
 2. **Route** to the cheap or strong model (by prompt length), then **cache lookup**. A hit is
@@ -93,24 +93,71 @@ every Redis call has a 50 ms budget so a slow Redis cannot stall requests.
 
 ## 3. Components
 
-### 3.1 Gateway core, routing and resilience (Preshit) *(owner to check)*
+### 3.1 Gateway core, routing and resilience (Preshit)
 
-- **HTTP pipeline** (`cmd/gateway`): request IDs, API key and team headers, one structured JSON
-  log line per request, and response headers `X-Cache`, `X-Model-Used`, `X-Cost-USD`.
-- **Config and lifecycle** (#43): all core settings are read once and validated at startup, so a
-  typo such as `PROVIDER_TIMEOUT_MS=3o000` stops the gateway with a clear error instead of
-  silently using a default. Direct provider calls have a per-request timeout
-  (`REQUEST_TIMEOUT_MS`). On SIGTERM (an ECS task being replaced) the gateway stops accepting
-  requests and drains the ones in flight.
-- **Router**: short prompts go to the cheap model, long ones to the strong model
-  (`ROUTER_MAX_CHEAP_CHARS`).
-- **Retries, circuit breaker, fallback** (#47): up to 3 attempts per model on 5xx, timeouts and
-  connection errors, with exponential backoff and full jitter, never past the request deadline.
-  A breaker per model opens after 5 consecutive failures, rejects calls for 10 s, then lets one
-  probe through. If one model fails, the request falls back to the other. A fallback answer is
-  charged at the model that answered and is not cached under the original model's key.
-- Known limit: retries are not counted by the pacer, so one pacer token can become up to 6
+**Pipeline** (`cmd/gateway`). `config.go` reads and validates every setting once, `wiring.go`
+builds the components from it (each owner's in-memory or Redis version, picked by `*_BACKEND`),
+`server.go` is the request handler and `middleware.go` wraps it. The split (#30) lets tests build
+the handler with fakes. One request:
+
+```
+client ─► middleware: request ID (X-Request-ID kept or generated), panic → 500
+           └─► handler
+                1. API key, team, JSON body       ─ bad ──► 400 / 401
+                2. rate limit per API key         ─ over ─► 429
+                3. route: cheap | strong
+                4. cache lookup (key has model)   ─ hit ──► answer for $0
+                5. team budget check              ─ over ─► 402
+                6. coalescer ─► pacer token? ─ yes ─► provider.Resilient ─► LLM / mock
+                                             ─ no ──► overflow queue ─► worker ─► provider.Resilient
+                7. charge the team, cache the answer, headers, one JSON log line
+```
+
+Every answer carries `X-Cache`, `X-Model-Used` and `X-Cost-USD`. Each served request writes one
+JSON log line with the request ID, masked key, team, model, cache result, tokens, cost, cost saved,
+latency and queue wait; Experiment 1's analysis reads these lines. A bad setting (a typo such as
+`PROVIDER_TIMEOUT_MS=3o000`, or `CACHE_BACKEND=redis` without `REDIS_ADDR`) stops the gateway at
+startup with one error listing every problem, instead of silently using a default (#43, #30).
+Direct provider calls have a per-request timeout (`REQUEST_TIMEOUT_MS`), and on SIGTERM the
+gateway drains the requests in flight.
+
+**Routing** (`internal/router`). Routing comes before the cache lookup because the model is part
+of the cache key.
+- *Explicit:* `"model": "cheap"` or `"strong"` forces that model; any other name is sent to the
+  provider as is. `""` or `"auto"` lets the gateway decide.
+- *Length rule* (default): prompts with at most `ROUTER_MAX_CHEAP_CHARS` (500) characters go to
+  cheap, longer ones to strong. Length is a cheap stand-in for difficulty.
+- *Cheap share* (`ROUTER_CHEAP_SHARE`, for Experiment 6): about that fraction goes to cheap, chosen
+  by a sha256 hash of the messages, so the same prompt always gets the same model and cache entry.
+
+**Provider resilience** (`internal/provider`, #47). One `Resilient` client is shared by the direct
+path and the queue workers.
+- *Retries:* up to 3 attempts per model on 5xx, timeouts and connection errors, with exponential
+  backoff and full jitter (`rand[0, min(2 s, 100 ms × 2^n)]`), never past the request deadline.
+  4xx is not retried. A provider 429 is returned unchanged and does not count against the breaker:
+  the overflow queue waits for the pacer instead of hammering a provider that is already saying no.
+- *Circuit breaker per model:* `closed ─(5 failures in a row)─► open ─(10 s)─► half-open: one probe`;
+  the probe's result closes or reopens it. While open, calls fail at once without reaching the provider.
+- *Fallback:* when cheap or strong fails (retries used up or breaker open), the other model
+  answers. `X-Model-Used` and `X-Cost-USD` show the model that answered, and a fallback answer is
+  not cached under the routed model's key, so a cheap answer is never served later as strong.
+  `FALLBACK_ENABLED=false` turns it off for the baseline.
+
+**Real provider** (`PROVIDER=real`). An adapter for any OpenAI-compatible API maps cheap and strong
+to `MODEL_CHEAP` / `MODEL_STRONG` and prices them from `PRICE_*_PER_M` (USD per 1M tokens). It sends
+only `model`, `messages` and `max_tokens`; the API key comes only from the environment, is never
+logged and is removed from provider error messages. Verified against Groq (gpt-oss-20b as cheap,
+gpt-oss-120b as strong) with five calls covering auto routing, a cache hit, an explicit strong
+request and `no_cache`: every `X-Cost-USD` matched Groq's prices, e.g. 78 input and 95 output tokens
+on cheap = 78 × $0.075 + 95 × $0.30 per 1M = $0.000034 (`docs/demo/preshit-demo.md`).
+
+**Limitations.**
+- Retries skip the pacer (#9): it is checked once per request, so one token can become up to 6
   provider calls (3 attempts × 2 models).
+- Panic recovery covers the request's own goroutine. With coalescing on, the provider is called in
+  the coalescer's goroutine (singleflight re-panics there), and queued requests in the queue workers;
+  a panic in either still crashes the process (ECS restarts the task).
+- Breakers are per node: with N nodes each needs its own 5 failures to open and sends its own probes.
 
 ### 3.2 Shared cache and request coalescing (Dinesh)
 
@@ -327,11 +374,59 @@ big one). A big queue under overload is the worst case: requests wait the full t
 anyway. The shared pacer kept all nodes together under the provider limit: zero upstream 429s in
 every queued run. ![Success rate](../../experiments/05-queueing/results/success_rate.png)
 
-### Experiment 6: Routing and failover (Preshit) **[to do]**
+### Experiment 6: Routing and failover (Preshit)
 
-*Plan:* vary the share of requests sent to the cheap model and inject errors into the strong
-model; measure cost per 1,000 requests, failover time and error rate with `FALLBACK_ENABLED` on
-and off.
+*Question:* how much does routing to the cheap model save, and when the strong model fails, how
+much do retries, the breaker and fallback hide from clients, and how fast does traffic move to
+cheap and back?
+
+*Setup (local, Dec 4):* 1 gateway, cache and queue off, mock without a rate limit, cheap 800 ± 300 ms,
+strong 2.5× slower; mock prices with strong about 16.7× cheap per token (the gpt-4o to gpt-4o-mini
+ratio); open loop at 20 rps. Routing: `ROUTER_CHEAP_SHARE` from 0 to 1, 3 repeats. Failover: all
+traffic to strong, strong failing 10% or 50% of calls (600 requests per run), or fully down from
+t = 10 s to 25 s; fallback on and off, 1 run per case.
+
+| Cheap share | Cost per 1,000 requests | Saving | p50 | p99 |
+|---|---|---|---|---|
+| 0 | $1.51 | n/a | 2.03 s | 2.73 s |
+| 0.5 | $0.76 | 50% | 1.06 s | 2.70 s |
+| 1 | **$0.09** | **94%** | 0.83 s | 1.09 s |
+
+| Strong failing | Fallback | Client errors | Served by cheap | p99 | Cost per 1,000 answers |
+|---|---|---|---|---|---|
+| 10% | on | **0** | 0 | 5.5 s | $1.47 |
+| 10% | off | 3 (0.5%) | n/a | 4.7 s | $1.49 |
+| 50% | on | **0** | 79% | 5.4 s | **$0.37** |
+| 50% | off | **526 (88%)** | n/a | 4.7 s | $1.51 |
+
+| Strong down for 15 s | Fallback on | Fallback off |
+|---|---|---|
+| Requests sent during the outage that failed | **0 of 300** | 300 of 300 |
+| Failover: first answer via cheap after the outage started | **3.2 s** | n/a |
+| Back on strong after strong recovered | 11.2 s | 11.5 s |
+| Errors after strong had recovered | 0 | **229** |
+
+![Failover timeline](../../experiments/06-routing-failover/results/timeline.png)
+
+*What it shows:*
+- **Routing saves money almost in line with the share sent to cheap**: all cheap costs 94% less.
+  The median gets faster at every step, but p99 stays at strong's latency until no traffic goes
+  to strong. The real price is answer quality, which the mock cannot show.
+- **Retries absorb sporadic errors at the cost of the tail:** at 10% errors, about 10% extra provider
+  calls kept client errors at 0 with fallback (0.5% without), but p99 doubled (2.7 s → 5.5 s).
+- **A breaker without fallback makes partial failures worse.** At 50% strong errors, 5 failures in a
+  row come quickly, the breaker opens and rejects every request for 10 s, including the half that
+  would have worked: 88% errors, where retries alone would fail about 12.5% (0.5³). With fallback the
+  same breaker sends traffic straight to cheap: 0 errors and 75% lower cost per answer.
+- **Failover took about 3 s and no client saw an error.** Detection is slower than "5 failures"
+  suggests because each failed strong call takes a full strong latency (about 2 s) to come back.
+- **Recovery is set by the breaker, not the provider.** The worst case is about `BREAKER_OPEN_MS` plus
+  one strong call (about 12 s), because a probe can fail just before the provider recovers. With
+  fallback that time is served by cheap; without it, it is 229 extra errors after the provider was
+  already healthy. A shorter open period recovers sooner but probes a dead provider more often.
+
+*Limits:* one local node and one run per failover case; the mock's failures are slow 500s (a refused
+connection would open the breaker sooner). Details: `experiments/06-routing-failover/RESULTS.md`.
 
 ### Experiment 7: Horizontal scaling (Kanad) **[to do, AWS]**
 
