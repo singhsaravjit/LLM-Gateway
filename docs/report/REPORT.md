@@ -257,7 +257,8 @@ identical requests puts one job in the queue, not N.
 and a `RESULTS.md` per experiment are in `experiments/0N-*/`, so every number here can be
 reproduced. Local runs use real gateway processes, a real Redis and the mock provider on one
 machine; the AWS runs use the Terraform stack in `deploy/terraform` (ECS Fargate behind an ALB,
-`docs/aws.md`). Experiments 1 and 2 have AWS runs; the others are local so far. **[AWS]**
+`docs/aws.md`). Experiments 1 to 5 have local and AWS runs, Experiment 6 is local only, and
+Experiment 7 runs on AWS only.
 
 ### Experiment 1: Caching (Dinesh)
 
@@ -548,4 +549,6 @@ REDIS_ADDR=localhost:6379 ./experiments/05-queueing/run.sh
 ```
 
 On AWS (`docs/aws.md`), after `terraform apply`: `experiments/aws/run-exp1-2.sh all` runs every
-setting of Experiments 1 and 2, then `terraform -chdir=deploy/terraform destroy`.
+setting of Experiments 1 and 2, then `terraform -chdir=deploy/terraform destroy`. For Experiment 7,
+`experiments/07-scaling/run.sh all` changes the node count and autoscaling itself (about 80 minutes),
+then `python3 experiments/07-scaling/analyze.py` prints the tables and draws the charts.
