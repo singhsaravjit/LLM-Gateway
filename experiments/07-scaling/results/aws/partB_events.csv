@@ -1,0 +1,15 @@
+event,value
+desired_up_s,338
+running_up_s,374
+healthy_up_s,364
+desired_peak,8
+desired_peak_s,580
+desired_down_s,1063
+back_to_min_s,
+running_down_s,1074
+errors_ok_again_s,370
+errors_in_transition,229924
+errors_in_transition_pct,78.3
+ok_rps_overloaded_avg,172
+worst_p99_in_transition_ms,4992
+p99_steady_high_ms,131

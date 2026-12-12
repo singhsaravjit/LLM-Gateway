@@ -149,9 +149,18 @@ def part_b():
         "desired_peak": peak,
         "desired_peak_s": after(up, lambda r: r["desired"] == peak),
         "desired_down_s": after(down, lambda r: r["desired"] is not None and r["desired"] < peak),
-        "running_down_s": after(down, lambda r: r["running"] is not None and r["running"] < peak),
         "back_to_min_s": after(down, lambda r: r["desired"] == d0),
     }
+    # First task actually stopped: running falls below what was running when the desired count
+    # was first lowered (not below the peak: at the drop the late scale-out may still be starting).
+    ev["running_down_s"] = None
+    if ev["desired_down_s"] is not None:
+        t_dec = down + ev["desired_down_s"]
+        at_dec = first([x for x in tasks if x["t_s"] >= t_dec], lambda r: True)
+        if at_dec and at_dec["running"] is not None:
+            ev["running_down_s"] = after(t_dec, lambda r: r["running"] is not None and r["running"] < at_dec["running"])
+            if ev["running_down_s"] is not None:
+                ev["running_down_s"] += ev["desired_down_s"]
     # Recovered: first moment after the step-up from which 3 buckets in a row have < 1% errors.
     rec = None
     after_up = [s for s in series if s[0] >= up and s[0] < down]
@@ -162,6 +171,13 @@ def part_b():
     ev["errors_ok_again_s"] = rec
     window = [s for s in series if up <= s[0] < up + (rec if rec is not None else down - up)]
     ev["errors_in_transition"] = round(sum(e for _, _, e, _ in window) * BUCKET_S)
+    sent_in_window = sum(o + e for _, o, e, _ in window) * BUCKET_S
+    ev["errors_in_transition_pct"] = round(100 * ev["errors_in_transition"] / sent_in_window, 1) if sent_in_window else None
+    # What the single overloaded task actually served before new tasks took traffic (goodput),
+    # averaged over that window: requests are bucketed by when they were sent, so single
+    # buckets swing between 0 (all timed out) and well above capacity (an old backlog finishing).
+    before_new = [o for t, o, _, _ in series if up + 20 <= t < up + (ev["healthy_up_s"] or 0)]
+    ev["ok_rps_overloaded_avg"] = round(sum(before_new) / len(before_new)) if before_new else None
     ev["worst_p99_in_transition_ms"] = round(max((p for *_, p in window), default=0))
     steady = [s for s in series if up + (rec or 0) + 60 <= s[0] < down]
     ev["p99_steady_high_ms"] = round(pct([p for *_, p in steady], 0.5)) if steady else None
@@ -176,17 +192,23 @@ def part_b():
     print(f"Load: {cfg['low_rps']} rps, then {cfg['high_rps']} rps at t = {up} s, back to {cfg['low_rps']} rps at "
           f"t = {down} s. Target {cfg['requests_per_target_per_min']} requests/min per task.\n")
     fmt = lambda v: "–" if v is None else f"{v} s"  # noqa: E731
-    print("| Event | After the load step |\n|---|---|")
-    print(f"| Desired count first raised | {fmt(ev['desired_up_s'])} |")
-    print(f"| First new task running | {fmt(ev['running_up_s'])} |")
-    print(f"| First new task serving traffic (healthy in the ALB) | {fmt(ev['healthy_up_s'])} |")
-    print(f"| Desired count at its peak ({peak} tasks) | {fmt(ev['desired_peak_s'])} |")
-    print(f"| Errors back under 1% | {fmt(ev['errors_ok_again_s'])} |")
-    print(f"| Desired count first lowered (after the drop) | {fmt(ev['desired_down_s'])} |")
-    print(f"| First task removed | {fmt(ev['running_down_s'])} |")
-    print(f"| Back to {d0} task(s) | {fmt(ev['back_to_min_s'])} |")
-    print(f"\nDuring the scale-out: {ev['errors_in_transition']} failed requests, worst 10 s p99 "
-          f"{ev['worst_p99_in_transition_ms']} ms; once scaled, median 10 s p99 {ev['p99_steady_high_ms']} ms.")
+    window_left = int(cfg["drop_s"])
+    print("| Event | Time |\n|---|---|")
+    print(f"| Desired count first raised | {fmt(ev['desired_up_s'])} after the load step |")
+    print(f"| First new task running | {fmt(ev['running_up_s'])} after the load step |")
+    print(f"| First new task serving traffic (healthy in the ALB) | {fmt(ev['healthy_up_s'])} after the load step |")
+    print(f"| Errors back under 1% | {fmt(ev['errors_ok_again_s'])} after the load step |")
+    print(f"| Desired count at its peak ({peak} tasks) | {fmt(ev['desired_peak_s'])} after the load step |")
+    print(f"| Desired count first lowered | {fmt(ev['desired_down_s'])} after the load drop |")
+    print(f"| First task stopped | {fmt(ev['running_down_s'])} after the load drop |")
+    back = fmt(ev["back_to_min_s"]) + " after the load drop" if ev["back_to_min_s"] is not None else \
+        f"not within the {window_left // 60} min after the drop"
+    print(f"| Back to {d0} task(s) | {back} |")
+    print(f"\nBefore new tasks took traffic, the one overloaded task served {ev['ok_rps_overloaded_avg']} ok "
+          f"requests/s on average (its capacity at p99 <= 1 s is {cfg['c1_rps']} rps).")
+    print(f"During the scale-out: {ev['errors_in_transition']} failed requests ({ev['errors_in_transition_pct']}% "
+          f"of those sent), worst 10 s p99 {ev['worst_p99_in_transition_ms']} ms; once scaled, median 10 s p99 "
+          f"{ev['p99_steady_high_ms']} ms.")
 
     act = os.path.join(D, "partB_activities.json")
     if os.path.exists(act):
@@ -198,11 +220,18 @@ def part_b():
 
     # Chart: throughput and errors (top), task counts (bottom)
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.4, 4.6), sharex=True, gridspec_kw={"height_ratios": [3, 2]})
-    x = [s[0] for s in series]  # each point is one 10 s bucket, so draw steps
-    ax1.step(x, [s[1] for s in series], where="post", color=BLUE)
-    ax1.step(x, [s[2] for s in series], where="post", color=ORANGE, linestyle="--")
-    label_end(ax1, x[-1], series[-1][1], "ok/s", dy=7)
-    label_end(ax1, x[-1], series[-1][2], "errors/s", dy=-7)
+    # 30 s buckets for the picture: 10 s buckets (by send time) zig-zag between 0 and the offered
+    # rate while requests time out in waves. The tables above keep the 10 s numbers.
+    plot = defaultdict(lambda: [0.0, 0.0])
+    for t, o, e, _ in series:
+        plot[t // 30 * 30][0] += o * BUCKET_S / 30
+        plot[t // 30 * 30][1] += e * BUCKET_S / 30
+    x = sorted(plot)
+    ok_s, err_s = [plot[t][0] for t in x], [plot[t][1] for t in x]
+    ax1.step(x, ok_s, where="post", color=BLUE)
+    ax1.step(x, err_s, where="post", color=ORANGE, linestyle="--")
+    label_end(ax1, x[-1], ok_s[-1], "ok/s", dy=7)
+    label_end(ax1, x[-1], err_s[-1], "errors/s", dy=-7)
     ax1.set_ylabel("requests/s")
     ax1.set_title("Autoscaling after a load step" + WHERE)
     tx = [r["t_s"] for r in tasks]
@@ -216,8 +245,11 @@ def part_b():
         for t in (up, down):
             ax.axvline(t, color=GRID, linewidth=1)
         ax.set_xlim(0, end)
-    ax1.annotate("load up", (up, ax1.get_ylim()[1]), xytext=(3, -10), textcoords="offset points", fontsize=8, color=TEXT2)
-    ax1.annotate("load down", (down, ax1.get_ylim()[1]), xytext=(3, -10), textcoords="offset points", fontsize=8, color=TEXT2)
+    top = ax1.get_ylim()[1]
+    ax1.set_ylim(top=top * 1.12)  # room for the labels above the lines
+    for t, text in ((up, f"load up to {cfg['high_rps']} rps"), (down, f"load down to {cfg['low_rps']} rps")):
+        ax1.annotate(text, (t, top * 1.06), xytext=(3, 0), textcoords="offset points", fontsize=8, color=TEXT2,
+                     va="center")
     save(fig, os.path.join(D, "partB_timeline.png"))
 
 
