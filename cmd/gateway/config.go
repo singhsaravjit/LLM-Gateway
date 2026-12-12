@@ -9,11 +9,15 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/singhsaravjit/llm-gateway/internal/budget"
+	"github.com/singhsaravjit/llm-gateway/internal/cache"
 	"github.com/singhsaravjit/llm-gateway/internal/provider"
+	"github.com/singhsaravjit/llm-gateway/internal/ratelimit"
+	"github.com/singhsaravjit/llm-gateway/internal/redisx"
 )
 
-// Core gateway settings. Component settings (limiter, budget, queue, cache
-// backend) are still read in their new* functions until #30.
+// All gateway settings, read once from the environment (names and defaults
+// in docs/api.md). wiring.go builds the components from this.
 type config struct {
 	Port            string
 	Provider        string // mock | real
@@ -37,6 +41,40 @@ type config struct {
 	BreakerFailures int
 	BreakerOpen     time.Duration
 	FallbackEnabled bool
+
+	// Shared Redis client (REDIS_*, parsed by internal/redisx). RedisOn is
+	// false without REDIS_ADDR. The *Backend fields below default to redis
+	// when RedisOn, else to the in-memory version.
+	Redis   redisx.Config
+	RedisOn bool
+
+	RateLimitPerMin   int
+	RateLimitBurst    int
+	RateLimitBackend  string // local | redis
+	RateLimitFailMode string // as given, "" = open
+	RateLimitTimeout  time.Duration
+
+	CacheBackend      string // memory | redis
+	CacheRedisTimeout time.Duration
+	Coalesce          cache.CoalesceMode
+	CoalesceWait      time.Duration
+	CoalescePoll      time.Duration
+
+	Budgets        budget.Limits // TEAM_BUDGET_USD, TEAM_BUDGETS, BUDGET_ALERT_FRACTION
+	BudgetBackend  string        // memory | redis
+	BudgetFailMode string        // as given, "" = open
+	BudgetTimeout  time.Duration
+
+	QueueEnabled        bool
+	QueueBackend        string // memory | redis
+	QueueMax            int
+	QueueWorkers        int
+	QueueWait           time.Duration
+	QueueVisibility     time.Duration // 0 = queue default (wait + 30s)
+	ProviderRPS         int           // 0 = no pacing
+	ProviderBurst       int
+	ProviderRPSPerModel bool
+	NodeID              string // "" = hostname + random suffix
 }
 
 func loadConfig() (config, error) {
@@ -68,6 +106,25 @@ func loadConfig() (config, error) {
 		BreakerFailures: parseInt("BREAKER_FAILURE_THRESHOLD", 5, &errs),
 		BreakerOpen:     ms("BREAKER_OPEN_MS", 10000),
 		FallbackEnabled: parseBool("FALLBACK_ENABLED", true, &errs),
+
+		RateLimitPerMin:   parseInt("RATE_LIMIT_PER_MIN", 100, &errs),
+		RateLimitBurst:    parseInt("RATE_LIMIT_BURST", 20, &errs),
+		RateLimitFailMode: os.Getenv("RATELIMIT_FAIL_MODE"),
+		RateLimitTimeout:  ms("RATELIMIT_REDIS_TIMEOUT_MS", 50),
+
+		CacheRedisTimeout: ms("CACHE_REDIS_TIMEOUT_MS", 50),
+		CoalesceWait:      ms("CACHE_COALESCE_WAIT_MS", 5000),
+		CoalescePoll:      ms("CACHE_COALESCE_POLL_MS", 50),
+
+		BudgetFailMode: os.Getenv("BUDGET_FAIL_MODE"),
+		BudgetTimeout:  ms("BUDGET_REDIS_TIMEOUT_MS", 50),
+
+		QueueMax:        parseInt("QUEUE_MAX", 1000, &errs),
+		QueueWorkers:    parseInt("QUEUE_WORKERS", 8, &errs),
+		QueueWait:       ms("QUEUE_WAIT_TIMEOUT_MS", 30000),
+		QueueVisibility: ms("QUEUE_VISIBILITY_TIMEOUT_MS", 0),
+		ProviderRPS:     parseInt("PROVIDER_RPS", 45, &errs),
+		NodeID:          os.Getenv("NODE_ID"),
 	}
 	// -1 = not set; PROVIDER=real requires all four
 	c.PriceCheap = provider.Price{InPerM: parseFloat("PRICE_CHEAP_IN_PER_M", -1, &errs),
@@ -78,8 +135,59 @@ func loadConfig() (config, error) {
 		c.CheapShareOn = true
 		c.CheapShare = parseFloat("ROUTER_CHEAP_SHARE", 0, &errs)
 	}
+
+	rc, ok, err := redisx.ConfigFromEnv()
+	if err != nil {
+		errs = append(errs, err)
+	}
+	c.Redis, c.RedisOn = rc, ok
+	c.RateLimitBackend = backendOr("RATELIMIT_BACKEND", "local", c.RedisOn)
+	c.CacheBackend = backendOr("CACHE_BACKEND", "memory", c.RedisOn)
+	c.BudgetBackend = backendOr("BUDGET_BACKEND", "memory", c.RedisOn)
+	c.QueueBackend = backendOr("QUEUE_BACKEND", "memory", c.RedisOn)
+
+	c.Coalesce, err = cache.ParseCoalesceMode(os.Getenv("CACHE_COALESCE"))
+	if err != nil {
+		errs = append(errs, err)
+	}
+	c.Budgets, err = budget.ParseLimits(os.Getenv("TEAM_BUDGETS"),
+		parseFloat("TEAM_BUDGET_USD", 0, &errs), parseFloat("BUDGET_ALERT_FRACTION", 0.8, &errs))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("TEAM_BUDGETS / BUDGET_ALERT_FRACTION: %w", err))
+	}
+	c.ProviderBurst = parseInt("PROVIDER_BURST", c.ProviderRPS, &errs)
+
+	// These two were never parsed as bools: the queue is off only for
+	// "false" or "0", per-model pacing is on only for "true". Keep that, and
+	// reject anything else instead of guessing.
+	switch v := os.Getenv("QUEUE_ENABLED"); v {
+	case "", "true", "1":
+		c.QueueEnabled = true
+	case "false", "0":
+	default:
+		errs = append(errs, fmt.Errorf("QUEUE_ENABLED=%q is not true or false", v))
+	}
+	switch v := os.Getenv("PROVIDER_RPS_PER_MODEL"); v {
+	case "true":
+		c.ProviderRPSPerModel = true
+	case "", "false":
+	default:
+		errs = append(errs, fmt.Errorf("PROVIDER_RPS_PER_MODEL=%q is not true or false", v))
+	}
+
 	errs = append(errs, c.validate()...)
 	return c, errors.Join(errs...)
+}
+
+// backendOr returns env var key, or the default: redis when REDIS_ADDR is set.
+func backendOr(key, local string, redisOn bool) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	if redisOn {
+		return "redis"
+	}
+	return local
 }
 
 func (c config) validate() []error {
@@ -144,7 +252,70 @@ func (c config) validate() []error {
 	if c.BreakerOpen <= 0 {
 		errs = append(errs, errors.New("BREAKER_OPEN_MS must be > 0"))
 	}
+	return append(errs, c.validateComponents()...)
+}
+
+// validateComponents checks the limiter, cache, budget and queue settings.
+// Backend errors keep the messages the new* functions used to return.
+func (c config) validateComponents() []error {
+	var errs []error
+	backend := func(name, val string, want ...string) {
+		for _, w := range want {
+			if val == w {
+				if val == "redis" && !c.RedisOn {
+					errs = append(errs, fmt.Errorf("%s=redis requires REDIS_ADDR", name))
+				}
+				return
+			}
+		}
+		errs = append(errs, fmt.Errorf("unknown %s %q (want %s|%s)", name, val, want[0], want[1]))
+	}
+	backend("RATELIMIT_BACKEND", c.RateLimitBackend, "local", "redis")
+	backend("CACHE_BACKEND", c.CacheBackend, "memory", "redis")
+	backend("BUDGET_BACKEND", c.BudgetBackend, "memory", "redis")
+	backend("QUEUE_BACKEND", c.QueueBackend, "memory", "redis")
+
+	if _, err := ratelimit.ParseFailMode(c.RateLimitFailMode); err != nil {
+		errs = append(errs, fmt.Errorf("RATELIMIT_FAIL_MODE: %w", err))
+	}
+	if _, err := budget.ParseFailMode(c.BudgetFailMode); err != nil {
+		errs = append(errs, fmt.Errorf("BUDGET_FAIL_MODE: %w", err))
+	}
+	if c.Coalesce == cache.CoalesceRedis {
+		if !c.RedisOn || c.CacheBackend != "redis" {
+			errs = append(errs, errors.New("CACHE_COALESCE=redis requires REDIS_ADDR and the redis cache backend"))
+		}
+		if !c.CacheEnabled || c.CacheTTL <= 0 {
+			errs = append(errs, errors.New("CACHE_COALESCE=redis needs the cache on with CACHE_TTL_SECONDS > 0 (waiters read the answer from the cache)"))
+		}
+		if c.CoalesceWait < 0 || c.CoalescePoll <= 0 {
+			errs = append(errs, errors.New("CACHE_COALESCE_WAIT_MS must be >= 0 and CACHE_COALESCE_POLL_MS > 0"))
+		}
+	}
+
+	for _, v := range []struct {
+		name string
+		n    int64
+	}{
+		{"RATE_LIMIT_PER_MIN", int64(c.RateLimitPerMin)}, {"RATE_LIMIT_BURST", int64(c.RateLimitBurst)},
+		{"RATELIMIT_REDIS_TIMEOUT_MS", int64(c.RateLimitTimeout)}, {"CACHE_REDIS_TIMEOUT_MS", int64(c.CacheRedisTimeout)},
+		{"BUDGET_REDIS_TIMEOUT_MS", int64(c.BudgetTimeout)}, {"QUEUE_MAX", int64(c.QueueMax)},
+		{"QUEUE_WORKERS", int64(c.QueueWorkers)}, {"QUEUE_WAIT_TIMEOUT_MS", int64(c.QueueWait)},
+		{"QUEUE_VISIBILITY_TIMEOUT_MS", int64(c.QueueVisibility)}, {"PROVIDER_RPS", int64(c.ProviderRPS)},
+		{"PROVIDER_BURST", int64(c.ProviderBurst)},
+	} {
+		if v.n < 0 {
+			errs = append(errs, fmt.Errorf("%s must be >= 0", v.name))
+		}
+	}
 	return errs
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
 }
 
 func parseInt(key string, def int, errs *[]error) int {
