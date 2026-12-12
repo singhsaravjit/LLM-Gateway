@@ -1,0 +1,37 @@
+[
+    {
+        "start": "2026-12-12T16:13:54.405000-05:00",
+        "end": "2026-12-12T16:14:25.363000-05:00",
+        "status": "Successful",
+        "cause": "monitor alarm TargetTracking-service/llm-gateway/gateway-AlarmLow-414c2eb1-1a8a-4516-bb81-a7129e434e04 in state ALARM triggered policy llm-gateway-gateway-requests",
+        "description": "Setting desired count to 7."
+    },
+    {
+        "start": "2026-12-12T15:55:48.234000-05:00",
+        "end": "2026-12-12T15:56:53.442000-05:00",
+        "status": "Successful",
+        "cause": "monitor alarm TargetTracking-service/llm-gateway/gateway-AlarmHigh-2565b80c-1894-4ec3-bc09-8a122b9d3f78 in state ALARM triggered policy llm-gateway-gateway-requests",
+        "description": "Setting desired count to 8."
+    },
+    {
+        "start": "2026-12-12T15:52:48.245000-05:00",
+        "end": "2026-12-12T15:53:55.370000-05:00",
+        "status": "Successful",
+        "cause": "monitor alarm TargetTracking-service/llm-gateway/gateway-AlarmHigh-2565b80c-1894-4ec3-bc09-8a122b9d3f78 in state ALARM triggered policy llm-gateway-gateway-requests",
+        "description": "Setting desired count to 5."
+    },
+    {
+        "start": "2026-12-12T15:51:48.278000-05:00",
+        "end": "2026-12-12T15:52:56.390000-05:00",
+        "status": "Successful",
+        "cause": "monitor alarm TargetTracking-service/llm-gateway/gateway-AlarmHigh-2565b80c-1894-4ec3-bc09-8a122b9d3f78 in state ALARM triggered policy llm-gateway-gateway-requests",
+        "description": "Setting desired count to 4."
+    },
+    {
+        "start": "2026-12-05T15:56:15.346000-05:00",
+        "end": "2026-12-05T15:57:21.547000-05:00",
+        "status": "Successful",
+        "cause": "monitor alarm TargetTracking-service/llm-gateway/gateway-AlarmHigh-80183c9d-0b68-4c1e-8ac4-fa500d3b589d in state ALARM triggered policy llm-gateway-gateway-requests",
+        "description": "Setting desired count to 2."
+    }
+]

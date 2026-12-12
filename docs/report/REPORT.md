@@ -43,7 +43,7 @@ Main results so far (Experiments 1 and 2 on AWS, the others local):
 | Redis failure (Exp. 4) | Fail open keeps serving but lets through 5× the limit; fail closed holds the limit but rejects everything; both recover within 1 s |
 | Overflow queue (Exp. 5) | A 5 s burst at 3× the provider limit: **79% → 100% success**; a queue cannot fix sustained overload |
 | Routing and failover (Exp. 6) | Failover in about 3 s with 0 errors over a 15 s outage; all-cheap routing 94% cheaper (local) |
-| Horizontal scaling (Exp. 7) | **[AWS / to do]** |
+| Horizontal scaling (Exp. 7, AWS) | 1 → 2 gateway nodes: **529 → 1,058 rps, exactly 2×**; 4 and 8 nodes reach 75% and ≥ 50% of linear because load is uneven, not because of Redis (≤ 20% CPU). Autoscaling needs **about 6 minutes** to add nodes after a surge; 78% of requests failed in between |
 
 ---
 
@@ -223,20 +223,31 @@ identical requests puts one job in the queue, not N.
   queue answers `503 queue_full` at once (backpressure); a request waiting too long gets
   `504 queue_timeout`.
 
-### 3.4 Infrastructure, mock provider and observability (Kanad) *(owner to check)*
+### 3.4 Infrastructure, mock provider and observability (Kanad)
 
 - **Mock LLM** (`cmd/mockllm`): configurable latency (800 ± 300 ms by default, the strong model
-  2.5 times slower), provider rate limit with 429s, error rate, and token usage, so every load
-  test costs $0.
+  2.5 times slower), a provider rate limit that answers 429, an error rate (per model since Exp. 6),
+  and token usage, so every load test costs $0.
 - **Local stack** (`docker-compose.yml`): gateway, mock, Redis, Prometheus (discovers every
-  gateway replica by DNS) and Grafana with provisioned dashboards.
+  gateway replica by DNS) and Grafana with a provisioned cache dashboard.
 - **Load tests**: Locust with a Zipf-like prompt mix (a few prompts repeat a lot, like real
   traffic), and an open-loop load generator for experiments that need a fixed arrival rate.
-- **AWS** (#21, #22, #49): Terraform for the VPC, ECR, ECS Fargate gateways behind an ALB, the mock
-  and Redis behind an internal NLB (Learner Lab blocks Cloud Map), ElastiCache as an option,
-  autoscaling on ALB requests per task, and CloudWatch logs. `deploy/push-images.sh` builds and pushes
-  the images; `deploy/aws.sh` resets Redis and lists each gateway's `/metrics` between experiment runs.
-  Runs in Learner Lab for about $0.12 per hour with 2 gateways.
+- These three came from the project scaffold (Saravjit) and were extended by Dinesh (cache dashboard,
+  Locust settings) and Preshit (per-model errors).
+- **AWS** (#21, #22, #49): Terraform for a VPC with public subnets and no NAT gateway, ECR, ECS
+  Fargate gateways behind a public ALB (health check on `/healthz`), and exactly one mock task and one
+  Redis task behind an internal NLB. Learner Lab blocks Cloud Map service discovery, so the NLB gives
+  them a fixed address; its idle timeout is raised to 1 hour so Redis connections in the gateway's
+  pool are not dropped. Security groups allow only ALB → gateway → NLB → mock and Redis. ElastiCache
+  is a Terraform option (not used in our runs), autoscaling tracks ALB requests per task, and every
+  service logs to CloudWatch. Experiment settings are passed as one map of the gateway's own
+  environment variables, so no experiment needed Terraform changes.
+- **Image publishing**: `deploy/push-images.sh` builds `linux/amd64` images and pushes them to ECR; the
+  Dockerfile cross-compiles, because Go crashed when built under amd64 emulation on Apple Silicon.
+  `deploy/aws.sh` resets Redis and the gateways and lists each gateway's `/metrics`; every AWS
+  experiment script uses it. Runbook in `docs/aws.md`.
+- **Cost**: about $0.12 per hour with 2 gateways, and $0 after `terraform destroy`, which we ran after
+  every session. We estimate all of Experiment 7 at about $2 of Learner Lab credit.
 
 ---
 
@@ -428,10 +439,54 @@ t = 10 s to 25 s; fallback on and off, 1 run per case.
 *Limits:* one local node and one run per failover case; the mock's failures are slow 500s (a refused
 connection would open the breaker sooner). Details: `experiments/06-routing-failover/RESULTS.md`.
 
-### Experiment 7: Horizontal scaling (Kanad) **[to do, AWS]**
+### Experiment 7: Horizontal scaling and autoscaling (Kanad)
 
-*Plan:* raise the load step by step on ECS; measure maximum throughput and how long autoscaling
-takes to add and remove nodes.
+*Question:* how does throughput grow as gateway nodes are added, does the shared state become the
+limit, and how fast does ECS autoscaling add and remove nodes when the load changes?
+
+*Setup (AWS, Dec 5 and 12):* gateway tasks of 0.25 vCPU behind the ALB; one mock (1 vCPU, no provider
+limit, 50 ± 10 ms) and one Redis (1 vCPU). Cache and queue off, per-key limit out of the way, so each
+request is the gateway's own work plus 2 Redis round trips (rate limit, spend). Open-loop load from a
+laptop, a unique prompt per request. **Part A:** 1, 2, 4 and 8 nodes; the load rises in 30 s steps
+until more than 1% fail or p99 passes 1 s. **Part B:** autoscaling between 1 and 8 tasks on ALB requests
+per task (target 132 rps); 106 rps for 3 minutes, then 794 rps for 10, then 106 rps for 20.
+
+| Gateway nodes | Max sustainable | vs N × 1 node | p99 at that load | CPU: busiest gateway / Redis / mock |
+|---|---|---|---|---|
+| 1 | 529 rps | 100% | 586 ms | 100% / 4% / 13% |
+| 2 | **1,058 rps** | **100%** | 875 ms | 100% / 7% / 24% |
+| 4 | 1,587 rps | 75% | 615 ms | 100% / 6% / 35% |
+| 8 | ≥ 2,116 rps | ≥ 50% | 216 ms | 99% / 20% / 45% |
+
+![Throughput vs gateway nodes](../../experiments/07-scaling/results/aws/scaling.png)
+
+| Autoscaling after the step to 794 rps | Time |
+|---|---|
+| Desired count raised (1 → 4) | 5.6 min |
+| New tasks healthy, errors gone | 6.1 min |
+| Peak of 8 tasks (6 needed) | 9.6 min |
+| Scale-in starts after the load drops | 17.7 min, one task at a time |
+
+![Autoscaling timeline](../../experiments/07-scaling/results/aws/partB_timeline.png)
+
+*What it shows:*
+- **Stateless nodes scale.** Two nodes did exactly twice the work of one. Redis, shared by every node and
+  touched twice per request, used at most 20% of one vCPU at over 2,000 rps, so shared state was not the limit.
+- **Beyond 2 nodes the load was uneven.** At 4 and 8 nodes the busiest gateway was at 100% CPU while the
+  average was 52–55%, and the slowest node sets p99. We did not pin down why (per-task counts were not
+  recorded); likely the small 0.25 vCPU tasks and how the ALB spreads requests.
+- **Autoscaling is too slow for a sudden surge.** New nodes arrived after about 6 minutes, almost all of it
+  waiting for the alarm (a task starts in about 30 s). Meanwhile the one overloaded node served only 172
+  rps, a third of its normal capacity, and 78% of requests timed out. Surges need headroom (a higher
+  minimum or lower target) or early rejection (the queue's backpressure, Exp. 5).
+- **Request-count scaling can be blind.** In a first attempt with a bigger step, clients timed out before
+  their requests reached the ALB, the per-task count stayed under the target and nothing scaled for 10
+  minutes. CPU or latency would not have that blind spot.
+- **It overshoots and scales in slowly:** 8 tasks instead of 6, kept for 18 minutes after the load dropped.
+  Slow scale-in is deliberate on AWS's side, but it is capacity paid for and not used.
+
+*Limits:* one run per step; load from one laptop over the internet, which could not push 8 nodes much
+harder; Part B was run once. Details: `experiments/07-scaling/RESULTS.md`.
 
 ---
 
@@ -445,14 +500,18 @@ takes to add and remove nodes.
 | **Asynchronous messaging and backpressure** | The overflow queue (Redis Streams, consumer group, per-node replies) and `503 queue_full` (Exp. 5). |
 | **Tail latency** | The cache improves the median by over 30 times but barely changes p95 (Exp. 1); a big queue moves failures into the tail (Exp. 5). |
 | **Fault tolerance** | Retries with jitter, circuit breaker, fallback model, 50 ms Redis budgets, graceful shutdown. |
-| **Horizontal scaling** | Stateless nodes with shared state in Redis. Exp. 1 on AWS: a per-node cache loses hits as nodes are added (75% → 66%), the shared one does not (83%). Exp. 7 on ECS. **[AWS]** |
+| **Horizontal scaling** | Stateless nodes with shared state in Redis. Exp. 1 on AWS: a per-node cache loses hits as nodes are added (75% → 66%), the shared one does not (83%). Exp. 7 on ECS: 2 nodes do exactly twice the work of 1, Redis stays under 20% CPU at 8 nodes, and beyond 2 nodes uneven load, not shared state, limits throughput. |
+| **Elasticity** | Exp. 7: ECS target tracking adds nodes about 6 minutes after a surge and removes them about 18 minutes after it ends; an overloaded node serves a third of its capacity in between, so reactive autoscaling needs headroom or backpressure in front of it. |
 
 ---
 
 ## 6. Limitations and future work
 
-- Local numbers come from one machine and short runs; the AWS runs will show network latency to
-  ElastiCache and real autoscaling. **[AWS]**
+- Local numbers come from one machine and short runs. The AWS runs used Redis as one Fargate task (the
+  ElastiCache option was not tested), small 0.25 vCPU gateways, one run per setting, and load from a
+  laptop over the internet, which also limited how hard we could push 8 nodes (Exp. 7).
+- Autoscaling reacts in minutes (Exp. 7). A predictive or scheduled policy, or scaling on CPU or latency
+  instead of request count, was not tried.
 - Hit rates depend on how often prompts repeat; real traffic may repeat less than our Zipf mix.
 - Budgets can be overspent by concurrent requests (bounded, see 3.3); an atomic reserve-and-settle
   script would bound it by the cost estimate instead.
@@ -470,7 +529,7 @@ takes to add and remove nodes.
 | Preshit | Gateway core, config and shutdown, router, retries, circuit breaker, fallback | Exp. 6 |
 | Dinesh | Shared Redis client and test helpers, shared cache, cache metrics and dashboard, request coalescing, cache key fix | Exp. 1, 2 |
 | Saravjit | Rate limiter, budgets, overflow queue and pacer, queue and budget design | Exp. 3, 4, 5 |
-| Kanad | Mock LLM, Compose stack, Prometheus and Grafana, load tests, Terraform and AWS | Exp. 7 |
+| Kanad | AWS deployment: Terraform (VPC, ECR, ECS Fargate, ALB, internal NLB, Redis, autoscaling, CloudWatch), image publishing (cross-compiling Dockerfile, push script), the runbook and `deploy/aws.sh` used by every AWS experiment; Experiment 7 tooling and AWS runs | Exp. 7 |
 
 We designed and built the system ourselves, with help from an AI coding assistant (Claude) for
 parts of the code, tests and writing. We reviewed every change step by step, and changes went

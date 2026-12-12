@@ -1,0 +1,25 @@
+date=2026-12-05T20:39:00Z
+where=aws
+gateway_env={QUEUE_ENABLED="false",CACHE_ENABLED="false",RATE_LIMIT_PER_MIN="60000000",RATE_LIMIT_BURST="1000000",TEAM_BUDGETS="",TEAM_BUDGET_USD="0"}
+mock_env={RATE_LIMIT_RPS="0",LATENCY_MS_MEAN="50",LATENCY_MS_JITTER="10"}
+sizes=gateway 256 cpu/512 MB (default), -var mock_cpu=1024 -var mock_memory=2048 -var redis_cpu=1024 -var redis_memory=2048
+step_s=30
+err_max_pct=1
+p99_max_ms=1000
+client_timeout=10s
+keys=50
+fractions=0.5 0.75 0.9 1.0 1.1 1.25 1.5
+start1=50
+max1=2000
+c1_rps=529
+low_rps=159
+high_rps=1587
+requests_per_target_per_min=15870
+autoscaling=min 1, max 8, ALBRequestCountPerTarget, scale-out cooldown 60 s, scale-in cooldown 120 s
+low_s=180
+high_s=600
+drop_s=1200
+step_up_at_s=180
+step_down_at_s=780
+client_timeout_b=5s
+t0_epoch=1796503140.585
