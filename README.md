@@ -11,7 +11,7 @@ Team: Dinesh Bachchani · Kanad Motiwale · Preshit Ravindra Pimple · Saravjit 
 | **1. Code** | This repository. Commit history, [34 pull requests](https://github.com/singhsaravjit/LLM-Gateway/pulls?q=is%3Apr) and [30 issues](https://github.com/singhsaravjit/LLM-Gateway/issues?q=is%3Aissue) show how it was built. Code map below. |
 | **2. Project management** | [`docs/PROJECT_MANAGEMENT.md`](docs/PROJECT_MANAGEMENT.md): how we split the work, who did what, plan vs actual, design changes and problems we hit. [Milestones](https://github.com/singhsaravjit/LLM-Gateway/milestones?state=closed) |
 | **3. Experiments report (PDF, 4 pages)** | [`docs/report/EXPERIMENTS.pdf`](docs/report/EXPERIMENTS.pdf) (source: [`EXPERIMENTS.md`](docs/report/EXPERIMENTS.md)). Experiment code, raw data and a write-up per experiment: [`experiments/`](experiments/). Full report with design details: [`docs/report/REPORT.md`](docs/report/REPORT.md) |
-| **4. Community engagement** | [`docs/COMMUNITY.md`](docs/COMMUNITY.md): our Piazza post and the three projects we compared with |
+| **4. Community engagement** | Posted on Piazza (project folder): our experiments report and the three projects most like ours |
 | **5. Presentation slides (PDF)** | [`docs/presentation/slides.pdf`](docs/presentation/slides.pdf) (source: [`slides.html`](docs/presentation/slides.html)). Live demo scripts per member: [`docs/demo/`](docs/demo/) |
 
 ## What it is and why we built it
