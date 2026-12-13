@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LLM Request Gateway: Team Presentation</title>
+<!-- Build the PDF: docs/presentation/build.sh (headless Chrome). One <section> = one 16:9 slide. -->
+<style>
+  @page { size: 13.333in 7.5in; margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1b1f2a; }
+  section { width: 13.333in; height: 7.5in; padding: 0.55in 0.7in 0.5in; position: relative; page-break-after: always; overflow: hidden; background: #fff; }
+  section:last-child { page-break-after: auto; }
+  .eyebrow { font-size: 13pt; letter-spacing: 0.08em; color: #257de0; font-weight: 700; margin: 0 0 6px; text-transform: uppercase; }
+  h1 { font-size: 40pt; margin: 0 0 10px; color: #14213D; line-height: 1.1; }
+  h2 { font-size: 28pt; margin: 0 0 18px; color: #14213D; line-height: 1.15; }
+  p, li { font-size: 16pt; line-height: 1.38; }
+  ul { margin: 0; padding-left: 24px; } li { margin: 0 0 9px; }
+  b { color: #14213D; }
+  .cols { display: flex; gap: 0.45in; align-items: flex-start; }
+  .col { flex: 1; min-width: 0; }
+  .col.chart { flex: 1.15; }
+  img { width: 100%; display: block; }
+  .take { position: absolute; left: 0.7in; right: 0.7in; bottom: 0.42in; background: #EEF4FC; border-left: 6px solid #257de0; padding: 12px 18px; font-size: 16pt; }
+  .take b { color: #257de0; }
+  table { border-collapse: collapse; font-size: 14pt; margin: 4px 0 10px; }
+  th, td { border-bottom: 1px solid #d9dde5; padding: 6px 12px; text-align: left; }
+  th { color: #555; font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .hi { color: #257de0; font-weight: 700; }
+  .foot { position: absolute; right: 0.7in; top: 0.3in; font-size: 11pt; color: #888; }
+  .cover { background: #14213D; color: #fff; display: flex; flex-direction: column; justify-content: center; }
+  .cover h1 { color: #fff; font-size: 50pt; }
+  .cover p { color: #c8d3e6; font-size: 19pt; margin: 6px 0; }
+  .cover .eyebrow { color: #7fb3f0; }
+  pre { font-family: Menlo, monospace; font-size: 13pt; background: #f5f7fa; padding: 14px 18px; border-radius: 6px; line-height: 1.35; margin: 0; }
+  .small { font-size: 13pt; color: #555; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 28px; }
+  .card { border: 1px solid #d9dde5; border-radius: 8px; padding: 12px 16px; }
+  .card h3 { margin: 0 0 4px; font-size: 17pt; color: #14213D; }
+  .card p { margin: 0; font-size: 14pt; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <p class="eyebrow">CS 6650 Building Scalable Distributed Systems · Fall 2026</p>
+  <h1>LLM Request Gateway</h1>
+  <p>A horizontally scalable gateway that makes LLM calls cheaper, fair and reliable.</p>
+  <p style="margin-top:28px">Dinesh Bachchani · Kanad Motiwale · Preshit Ravindra Pimple · Saravjit Singh</p>
+  <p class="small" style="color:#9fb0cc">github.com/singhsaravjit/LLM-Gateway</p>
+</section>
+
+<section>
+  <p class="eyebrow">Why we built it</p>
+  <h2>Many app servers calling an LLM provider directly waste money and fail together</h2>
+  <div class="cols">
+    <div class="col">
+      <ul>
+        <li><b>The same question is paid for again and again</b>, on every server.</li>
+        <li><b>Every provider has a rate limit.</b> Uncoordinated servers go over it and get 429 errors.</li>
+        <li><b>Nobody can cap spend</b> per team, or stop one customer using everything.</li>
+        <li><b>When a model fails</b>, every app has to handle it on its own.</li>
+      </ul>
+    </div>
+    <div class="col">
+      <div class="card" style="margin-bottom:14px"><h3>Our answer</h3><p>A gateway in front of the provider: stateless nodes behind a load balancer, sharing state in Redis.</p></div>
+      <div class="card"><h3>The distributed-systems question</h3><p>Which state must be shared for the cluster to be correct, what does sharing cost, and what happens when the shared store fails?</p></div>
+    </div>
+  </div>
+  <div class="take"><b>Built and measured on AWS:</b> ECS Fargate, an ALB, Redis, Terraform, Prometheus and Grafana, with a mock provider so load tests cost $0.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Architecture</p>
+  <h2>One fixed path per request, all shared state in Redis</h2>
+  <div class="cols">
+    <div class="col" style="flex:1.9">
+<pre style="font-size:12.5pt">client ─► ALB ─► gateway nodes (stateless, ECS autoscaled)
+          1. rate limit per API key   ──┐
+          2. route cheap/strong, cache ─┼─► Redis: cache, counters,
+          3. team budget check        ──┤   budgets, locks, queue
+          4. coalescing → pacer/queue ──┘
+               └─► provider client (retries, breaker,
+                   fallback) ─► LLM / mock
+          /metrics ─► Prometheus ─► Grafana</pre>
+      <p class="small" style="margin-top:12px">Go 1.24 · go-redis · Redis Streams · Lua scripts · Terraform · Locust and an open-loop load generator</p>
+    </div>
+    <div class="col">
+      <ul>
+        <li><b>Shared cache</b> + <b>request coalescing</b> (Dinesh)</li>
+        <li><b>Rate limiter</b>, <b>budgets</b>, <b>overflow queue</b> + shared pacer (Saravjit)</li>
+        <li><b>Routing</b>, <b>retries</b>, <b>circuit breaker</b>, <b>fallback</b> (Preshit)</li>
+        <li><b>Mock provider</b>, <b>AWS</b>, <b>autoscaling</b>, <b>observability</b> (Kanad)</li>
+      </ul>
+    </div>
+  </div>
+  <div class="take"><b>Design rule:</b> every Redis call has a 50 ms budget and a chosen fallback. Optimizations fail open; limits choose.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 1 · Shared cache</p>
+  <h2>Sharing the cache keeps the hit rate as nodes are added</h2>
+  <img src="../../experiments/01-caching/results/aws_hit_rate_cost.png" style="width:92%; margin:0 auto">
+  <div class="take"><b>83% hits and 71% lower cost</b> on 2 and 4 nodes. A per-node cache fell from 75% to 66%. TTL 30 s: 68.5% hits, so freshness costs money. p95 stays above 1 s: the cache helps the median, not the tail.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 2 · Cache stampede</p>
+  <h2>200 identical requests, one provider call</h2>
+  <div class="cols">
+    <div class="col">
+      <ul>
+        <li><b>On each node:</b> identical in-flight requests share one call (Go singleflight).</li>
+        <li><b>Across nodes:</b> a Redis lease lock (<code>SET NX PX</code>, compare-and-delete release). One node calls, the rest poll the cache.</li>
+        <li><b>Never fails a request:</b> the lease expires if the holder dies; waiters fall back after 5 s.</li>
+      </ul>
+    </div>
+    <div class="col chart"><img src="../../experiments/02-coalescing/results/aws_provider_calls.png"></div>
+  </div>
+  <div class="take">Without coalescing the burst queued behind the provider's limit: <b>slowest 13 s</b>. With it: <b>one call, about 1 s</b>, and 199 requests paid $0.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 3 · Distributed rate limiting</p>
+  <h2>Per-node counters give a key N times its limit</h2>
+  <div class="cols">
+    <div class="col">
+      <table>
+        <tr><th>Nodes</th><th class="num">Per-node</th><th class="num">Shared Redis</th></tr>
+        <tr><td>1</td><td class="num">609</td><td class="num">609</td></tr>
+        <tr><td>2</td><td class="num">1,218</td><td class="num">609</td></tr>
+        <tr><td>4</td><td class="num">2,435</td><td class="num">609</td></tr>
+        <tr><td>8</td><td class="num hi">4,866 (+698%)</td><td class="num hi">609</td></tr>
+      </table>
+      <p class="small">Admitted in 60 s, limit 610, 100 rps offered, AWS, 3 repeats.</p>
+    </div>
+    <div class="col chart"><img src="../../experiments/03-ratelimit/results/aws/over_admission.png"></div>
+  </div>
+  <div class="take"><b>Consistency has a price:</b> one atomic Lua token bucket in Redis is exact at every size, for about 1 ms per request on AWS, which is invisible next to a 1 s LLM call.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 4 · Redis failure</p>
+  <h2>Fail open or fail closed: the CAP trade-off in numbers</h2>
+  <div class="cols">
+    <div class="col" style="flex:0.85">
+      <ul>
+        <li><b>Fail open:</b> 750 of 750 requests got through during the outage, <b>5× the limit</b>.</li>
+        <li><b>Fail closed:</b> the limit held, but <b>780 rejected</b>, including allowed ones.</li>
+        <li>Both switch and recover <b>within 1 s</b>. A hung Redis is capped at 79 ms by the 50 ms budget.</li>
+        <li>Found a bug: go-redis retries made a dead Redis cost 50 ms. Fixed (#44).</li>
+      </ul>
+    </div>
+    <div class="col chart"><img src="../../experiments/04-redis-failure/results/timeline.png"></div>
+  </div>
+  <div class="take"><b>Our choice:</b> fail open for rate limits (a limiter outage should not become a product outage), fail closed available for hard budget caps.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 5 · Overflow queue</p>
+  <h2>A queue fixes bursts, not sustained overload</h2>
+  <div class="cols">
+    <div class="col">
+      <table>
+        <tr><th>Case (AWS)</th><th class="num">Off</th><th class="num">Queue 1,000</th></tr>
+        <tr><td>5 s burst at 3×</td><td class="num">78.6%</td><td class="num hi">100%</td></tr>
+        <tr><td>Steady 1.5×</td><td class="num hi">67.7%</td><td class="num">58.4%, p99 30 s</td></tr>
+      </table>
+      <ul>
+        <li>The shared pacer kept <b>every node together under the provider limit</b>: zero provider 429s.</li>
+        <li>Under sustained overload the pacer's safety margin (45 of 50 rps) costs capacity, and a big queue makes requests wait 30 s to fail.</li>
+      </ul>
+    </div>
+    <div class="col chart"><img src="../../experiments/05-queueing/results/aws/success_rate.png"></div>
+  </div>
+  <div class="take"><b>Backpressure matters more than buffering:</b> keep the queue small (fast 503s, p99 5.6 s) and size the pacer from the provider's real limit.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 6 · Routing and failover</p>
+  <h2>Fallback hides an outage; a breaker alone makes it worse</h2>
+  <div class="cols">
+    <div class="col" style="flex:0.85">
+      <ul>
+        <li><b>All-cheap routing: 94% cheaper</b> ($1.51 → $0.09 per 1,000). The cost is answer quality.</li>
+        <li><b>Strong model down for 15 s:</b> with fallback <b>0 of 300 failed</b>, moved to cheap in 3.2 s.</li>
+        <li>Without fallback: 300 failed, plus <b>229 more after recovery</b> while the breaker stayed open.</li>
+        <li>At 50% errors, breaker without fallback: <b>88% errors</b>; with fallback: 0.</li>
+      </ul>
+    </div>
+    <div class="col chart"><img src="../../experiments/06-routing-failover/results/timeline.png"></div>
+  </div>
+  <div class="take"><b>Recovery is set by the breaker, not the provider:</b> about 11 s here. Also verified against a real provider (Groq), with every cost matching the token counts times the price exactly.</div>
+</section>
+
+<section>
+  <p class="eyebrow">Experiment 7 · Scaling and autoscaling</p>
+  <h2>Stateless nodes scale; reactive autoscaling is too slow for a surge</h2>
+  <div class="cols">
+    <div class="col"><img src="../../experiments/07-scaling/results/aws/scaling.png"></div>
+    <div class="col"><img src="../../experiments/07-scaling/results/aws/partB_timeline.png"></div>
+  </div>
+  <div class="take"><b>2 nodes = exactly 2× (529 → 1,058 rps)</b>; Redis under 20% CPU at 2,000 rps, so shared state was not the limit. Autoscaling added nodes after <b>about 6 minutes</b>, and 78% of requests failed meanwhile.</div>
+</section>
+
+<section>
+  <p class="eyebrow">What we learned</p>
+  <h2>Shared state makes the cluster correct, and needs a failure plan</h2>
+  <div class="grid">
+    <div class="card"><h3>Share what must be global</h3><p>Per-node caches lose hits (Exp. 1) and per-node limits multiply (Exp. 3). Redis was never the bottleneck (Exp. 7).</p></div>
+    <div class="card"><h3>Every shared call needs a budget and a fallback</h3><p>50 ms budgets, retries off, fail open for optimizations, a deliberate choice for limits (Exp. 4).</p></div>
+    <div class="card"><h3>Coordination needs a lease</h3><p>A lock with a timeout and an owner check: one node works, others wait, a crash blocks no one (Exp. 2).</p></div>
+    <div class="card"><h3>Overload needs headroom or rejection</h3><p>Queues, breakers and autoscaling handle short trouble, not sustained overload (Exp. 5, 6, 7).</p></div>
+  </div>
+  <p class="small" style="margin-top:16px">Course concepts: consistency models, CAP, mutual exclusion with leases, backpressure, tail latency, fault tolerance, horizontal scaling, elasticity.</p>
+</section>
+
+<section>
+  <p class="eyebrow">How we worked</p>
+  <h2>Contract first, one owner per component, everything through PRs</h2>
+  <div class="cols">
+    <div class="col">
+      <ul>
+        <li><b>Contract first:</b> API types, Redis keys and log schema agreed before coding.</li>
+        <li><b>In-memory versions first</b>, Redis versions behind the same interfaces, so all four worked in parallel.</li>
+        <li><b>4 milestones, 30 issues, 34 PRs</b>, CI on every PR (gofmt, vet, race tests).</li>
+        <li><b>Hard parts:</b> three features changing the request handler in one week; Learner Lab limits; ECS timing on AWS.</li>
+      </ul>
+    </div>
+    <div class="col">
+      <table>
+        <tr><th>Member</th><th>Owned</th></tr>
+        <tr><td>Preshit</td><td>Gateway core, routing, resilience · Exp. 6</td></tr>
+        <tr><td>Dinesh</td><td>Redis client, cache, coalescing · Exp. 1, 2</td></tr>
+        <tr><td>Saravjit</td><td>Rate limits, budgets, queue · Exp. 3, 4, 5</td></tr>
+        <tr><td>Kanad</td><td>Mock, AWS, autoscaling · Exp. 7</td></tr>
+      </table>
+      <p class="small">Details: docs/PROJECT_MANAGEMENT.md · Experiments report: docs/report/EXPERIMENTS.pdf</p>
+    </div>
+  </div>
+  <div class="take"><b>Next:</b> semantic cache, a predictive scaling policy, and an atomic reserve-and-settle budget check.</div>
+</section>
+
+</body>
+</html>
