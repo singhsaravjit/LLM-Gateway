@@ -1,7 +1,7 @@
 # Experiment 3 — Rate limiter accuracy across nodes
 
 Owner: Saravjit · Issue #19 · Course concept: **consistency models**
-Status: **preliminary, local** (Nov 25). To be repeated on ECS once the AWS stack (#21, #22) exists.
+Status: **done.** Local run Nov 25; AWS run Dec 4 (see "AWS run" below).
 
 ## Question
 With N gateway nodes, does a key limited to L requests get L in total (one
@@ -59,8 +59,44 @@ Admitted requests were **identical in all 3 repeats** of every configuration.
    tiny next to a real LLM call (~1 s). It grows with node count (150 → 197 µs) as
    more processes compete for one Redis and, here, for the same 4 CPUs.
 
+## AWS run (Dec 4, 2026)
+
+Run with `experiments/aws/run-exp3-4-5.sh exp3`. Raw data, summary and charts are in `results/aws/`.
+
+| | |
+|---|---|
+| Gateway | 1, 2, 4, 8 ECS Fargate tasks behind the ALB (the ALB spreads requests, no client-side round robin) |
+| Redis | one ECS task behind an internal NLB |
+| Limit | one API key, 600/min (10 rps), burst 10, so **610 allowed** in 60 s |
+| Load | **100 rps for 60 s** from a laptop, open loop, 6,000 requests per run |
+| Isolation | as local: mock 20 ± 5 ms with no limit, cache off, queue off, budgets off |
+| Repeats | 3 per configuration (24 runs) |
+
+| Nodes | Per-node counters: admitted | Over-admission | Shared Redis: admitted | Over-admission | Redis check time |
+|---|---|---|---|---|---|
+| 1 | 609 | −0.2% | 609 | −0.2% | 1.15 ms |
+| 2 | 1,218 | **+99.7%** | 609 | −0.2% | 0.70 ms |
+| 4 | 2,433 to 2,435 | **+299%** | 609 | −0.2% | 0.97 ms |
+| 8 | 4,865 to 4,866 | **+698%** | 609 | −0.2% | 0.95 ms |
+
+The in-process check took 1.4 to 1.7 µs. End-to-end latency (measured from the laptop, so
+it includes the internet round trip) was p50 53 to 55 ms and p99 84 to 96 ms in every
+configuration, with no difference between the two limiters.
+
+What the AWS run adds:
+1. **Same result on real infrastructure, with a real load balancer.** Per-node counters
+   gave the key N times its limit, to within 2 requests in every repeat. The shared counter
+   gave exactly 609 of 610 on 1, 2, 4 and 8 nodes.
+2. **The shared check costs about 1 ms on AWS**, 5 times the local 0.15 to 0.2 ms, because
+   each check goes from the gateway task through the NLB to the Redis task. It did not grow
+   with node count (0.7 to 1.15 ms, no trend), so 8 nodes did not overload one Redis at 100 rps.
+   1 ms is invisible next to the 55 ms request here and the ~1 s of a real LLM call.
+
+![Over-admission on AWS](results/aws/over_admission.png)
+![Limiter check time on AWS](results/aws/limiter_latency.png)
+
 ## Caveats
-- **Local, not AWS.** All processes shared 4 CPUs, so the latency growth with
+- **Local run:** all processes shared 4 CPUs, so the latency growth with
   node count mixes Redis contention with CPU contention. On ECS (separate tasks,
   ElastiCache in the same AZ) expect a higher base (~0.5–1 ms network round trip)
   and a flatter curve.
@@ -71,6 +107,6 @@ Admitted requests were **identical in all 3 repeats** of every configuration.
   become a bottleneck?) is not run yet.
 
 ## Left to do (Week 3)
-- [ ] Repeat on ECS with 1/2/4/8 tasks behind the ALB and ElastiCache (needs #21, #22).
+- [x] Repeat on ECS with 1/2/4/8 tasks behind the ALB (Dec 4). Redis ran as an ECS task, not ElastiCache.
 - [ ] Hot key vs 1,000 keys at the same total load.
 - [ ] Optional: local counters synced periodically to Redis (the middle ground) to plot over-admission vs sync interval.

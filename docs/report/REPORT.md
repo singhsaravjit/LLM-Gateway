@@ -6,10 +6,9 @@ Team: Dinesh Bachchani · Kanad Motiwale · Preshit Ravindra Pimple · Saravjit 
 
 Repository: https://github.com/singhsaravjit/LLM-Gateway
 
-> **Status: draft.** Sections marked *(owner to check)* were drafted from the code, PR descriptions
-> and `experiments/*/RESULTS.md`; each owner should check and extend their own. All numbers are
-> from local runs unless marked AWS; Experiments 1 and 2 also have AWS runs (Dec 1). Places still
-> waiting for AWS numbers are marked **[AWS]**.
+> **Status: final (Dec 13, 2026).** Numbers come from the scripts and raw data in `experiments/`.
+> Experiments 1 to 5 were run both locally and on AWS, Experiment 6 locally, and Experiment 7 on AWS.
+> Each result says where it was measured.
 
 ---
 
@@ -33,15 +32,15 @@ identical, stateless nodes behind a load balancer and shares its state through R
 Every Redis-backed feature has a defined behavior when Redis is slow or down, and we measured
 those behaviors.
 
-Main results so far (Experiments 1 and 2 on AWS, the others local):
+Main results (where each was measured is in brackets):
 
 | Feature | Result |
 |---|---|
 | Shared cache (Exp. 1, AWS) | 83% hit rate on 2 and 4 nodes, **69 to 71% lower cost per request**; a cache in each node's memory falls to 66% hits on 4 nodes |
 | Request coalescing (Exp. 2, AWS) | 200 identical requests: **200 → 1 provider call** on 1, 2 and 4 nodes |
-| Distributed rate limit (Exp. 3) | Per-node counters over-admit by **(N − 1) × 100%** (8 nodes: +697%); Redis holds the limit exactly for about 0.15 to 0.2 ms per request |
-| Redis failure (Exp. 4) | Fail open keeps serving but lets through 5× the limit; fail closed holds the limit but rejects everything; both recover within 1 s |
-| Overflow queue (Exp. 5) | A 5 s burst at 3× the provider limit: **79% → 100% success**; a queue cannot fix sustained overload |
+| Distributed rate limit (Exp. 3, local and AWS) | Per-node counters over-admit by **(N − 1) × 100%** (8 nodes: +697% local, +698% AWS); the shared Redis counter holds the limit exactly on 1 to 8 nodes, for about 0.2 ms per request locally and about 1 ms on AWS |
+| Redis failure (Exp. 4, local and AWS) | Fail open keeps serving but lets through 5× the limit; fail closed holds the limit but rejects everything; both switch within 1 s, and recover within 1 s (local) |
+| Overflow queue (Exp. 5, local and AWS) | A 5 s burst at 3× the provider limit: **79% → 100% success** in both; zero provider 429s with the queue on; a queue cannot fix sustained overload, and its pacer margin costs up to 10% of capacity |
 | Routing and failover (Exp. 6) | Failover in about 3 s with 0 errors over a 15 s outage; all-cheap routing 94% cheaper (local) |
 | Horizontal scaling (Exp. 7, AWS) | 1 → 2 gateway nodes: **529 → 1,058 rps, exactly 2×**; 4 and 8 nodes reach 75% and ≥ 50% of linear because load is uneven, not because of Redis (≤ 20% CPU). Autoscaling needs **about 6 minutes** to add nodes after a surge; 78% of requests failed in between |
 
@@ -205,7 +204,7 @@ coalescing can add latency but never fails a request. Only the request that call
 pays, in dollars and in its team budget. Coalescing sits in front of the queue, so a burst of
 identical requests puts one job in the queue, not N.
 
-### 3.3 Rate limiting, budgets and the overflow queue (Saravjit) *(owner to check)*
+### 3.3 Rate limiting, budgets and the overflow queue (Saravjit)
 
 - **Rate limiter** (#32): a token bucket per API key, run as one atomic Lua script in Redis using
   Redis's clock, so concurrent nodes cannot spend the same token and clock skew between nodes
@@ -221,7 +220,9 @@ identical requests puts one job in the queue, not N.
   goes into the queue. Results go back to the waiting node through a per-node reply stream.
   Jobs carry their deadline so workers never pay for a request whose client gave up. A full
   queue answers `503 queue_full` at once (backpressure); a request waiting too long gets
-  `504 queue_timeout`.
+  `504 queue_timeout`. If Redis is unavailable, requests wait in a local in-process queue
+  instead (#51), so a provider 429 still never reaches the client; only the queue bound and the
+  pacing become per node.
 
 ### 3.4 Infrastructure, mock provider and observability (Kanad)
 
@@ -317,7 +318,7 @@ workers set how fast the backlog drains). In the 1-node `off` burst, 5 of 200 re
 from the provider; with coalescing there is one call, so this cannot happen. The laptop runs gave
 the same call counts.
 
-### Experiment 3: Rate limiter accuracy across nodes (Saravjit) *(owner to check)*
+### Experiment 3: Rate limiter accuracy across nodes (Saravjit)
 
 *Question:* with N nodes, does a key limited to L requests get L, or up to N × L?
 
@@ -336,7 +337,21 @@ allowed in 30 s), 100 rps offered for 30 s, open loop, 3 repeats.
 one Redis round trip, 0.15 to 0.2 ms, under 1% of a 21 ms request and tiny next to a real LLM
 call. ![Over-admission](../../experiments/03-ratelimit/results/over_admission.png)
 
-### Experiment 4: Redis failure, fail open vs fail closed (Saravjit) *(owner to check)*
+*On AWS (Dec 4):* 1, 2, 4 and 8 Fargate tasks behind the ALB, 100 rps for 60 s (610 allowed),
+3 repeats. The result is the same with a real load balancer:
+
+| Nodes | Per-node counters: admitted | Over-admission | Shared Redis: admitted | Redis check time |
+|---|---|---|---|---|
+| 1 | 609 | −0.2% | 609 | 1.15 ms |
+| 2 | 1,218 | +99.7% | 609 | 0.70 ms |
+| 4 | 2,435 | +299% | 609 | 0.97 ms |
+| 8 | 4,866 | **+698%** | 609 | 0.95 ms |
+
+A shared check costs about 1 ms on AWS, because it crosses the network through the internal NLB
+to the Redis task. It did not grow with node count, and end-to-end p50 (55 ms from the laptop)
+was the same for both limiters. Details: `experiments/03-ratelimit/RESULTS.md`.
+
+### Experiment 4: Redis failure, fail open vs fail closed (Saravjit)
 
 *Question:* when Redis is unreachable, what does each fail mode cost, and how fast does the
 gateway recover?
@@ -365,7 +380,7 @@ allows about 260) and fail closed returned 503 for 1,269 of them. Both switched 
 about 80 ms. ECS cut Redis off about 2 minutes later than planned, so the run ended before Redis came back
 and recovery was only measured locally. Details: `experiments/04-redis-failure/RESULTS.md`.
 
-### Experiment 5: Queueing under provider rate limits (Saravjit) *(owner to check)*
+### Experiment 5: Queueing under provider rate limits (Saravjit)
 
 *Question:* when load is above the provider's limit, how much does the queue help and what does
 it cost?
@@ -385,6 +400,22 @@ excess fails changes (an instant 429, an instant 503 from a small queue, or a 50
 big one). A big queue under overload is the worst case: requests wait the full timeout and fail
 anyway. The shared pacer kept all nodes together under the provider limit: zero upstream 429s in
 every queued run. ![Success rate](../../experiments/05-queueing/results/success_rate.png)
+
+*On AWS (Dec 4):* 2 Fargate nodes, the same settings, 60 s runs.
+
+| Case | Queue off | Queue on (max 1,000) | Queue on (max 100) |
+|---|---|---|---|
+| 5 s burst at 3× the limit | 78.6% (455 × 429) | **100%**, p99 24.6 s | not run |
+| 20 s burst at 3× | 51.2% | 60.0% | not run |
+| Steady 1× | 100%, p99 1.1 s | 100%, p99 13.5 s | 94.2%, p99 5.6 s |
+| Steady 1.5× | **67.7%** | 58.4%, p99 29.9 s | 62.9%, p99 5.6 s |
+
+The burst result holds on AWS, and there were again zero provider 429s with the queue on. With
+longer runs, the cost of the pacer margin shows more clearly. Without a queue the provider serves
+up to its 50 rps (67.7% of 75 rps). With the queue, all nodes together are held to the pacer's
+45 rps (at most 60%), and the big queue also loses requests that time out after 30 s. At exactly
+1× the margin builds a backlog (p99 13.5 s). Use the queue for bursts, keep it small, and set the
+pacer from the provider's measured limit. Details: `experiments/05-queueing/RESULTS.md`.
 
 ### Experiment 6: Routing and failover (Preshit)
 
@@ -509,8 +540,11 @@ harder; Part B was run once. Details: `experiments/07-scaling/RESULTS.md`.
 ## 6. Limitations and future work
 
 - Local numbers come from one machine and short runs. The AWS runs used Redis as one Fargate task (the
-  ElastiCache option was not tested), small 0.25 vCPU gateways, one run per setting, and load from a
+  ElastiCache option was not tested), small 0.25 vCPU gateways, mostly one run per setting (Exp. 3 had
+  three), and load from a
   laptop over the internet, which also limited how hard we could push 8 nodes (Exp. 7).
+- On AWS, scaling the Redis service to 0 took effect about 2 minutes late, so Exp. 4 measured recovery
+  only locally.
 - Autoscaling reacts in minutes (Exp. 7). A predictive or scheduled policy, or scaling on CPU or latency
   instead of request count, was not tried.
 - Hit rates depend on how often prompts repeat; real traffic may repeat less than our Zipf mix.
@@ -528,7 +562,7 @@ harder; Part B was run once. Details: `experiments/07-scaling/RESULTS.md`.
 | Member | Built | Experiments |
 |---|---|---|
 | Preshit | Gateway core, config and shutdown, router, retries, circuit breaker, fallback | Exp. 6 |
-| Dinesh | Shared Redis client and test helpers, shared cache, cache metrics and dashboard, request coalescing, cache key fix | Exp. 1, 2 |
+| Dinesh | Shared Redis client and test helpers, shared cache, cache metrics and dashboard, request coalescing, cache key fix, Redis fail-fast fix (#44); first report draft | Exp. 1, 2; ran Exp. 3 to 5 on AWS |
 | Saravjit | Rate limiter, budgets, overflow queue and pacer, queue and budget design | Exp. 3, 4, 5 |
 | Kanad | AWS deployment: Terraform (VPC, ECR, ECS Fargate, ALB, internal NLB, Redis, autoscaling, CloudWatch), image publishing (cross-compiling Dockerfile, push script), the runbook and `deploy/aws.sh` used by every AWS experiment; Experiment 7 tooling and AWS runs | Exp. 7 |
 
@@ -545,10 +579,14 @@ docker compose up -d redis
 experiments/01-caching/run.sh cache_on_ttl300 CACHE_TTL_SECONDS=300
 experiments/02-coalescing/run.sh
 REDIS_ADDR=localhost:6379 ./experiments/03-ratelimit/run.sh
+REDIS_ADDR=localhost:6379 ./experiments/04-redis-failure/run.sh   # restarts the Redis it points at
 REDIS_ADDR=localhost:6379 ./experiments/05-queueing/run.sh
+./experiments/06-routing-failover/run.sh                          # no Redis needed
 ```
 
 On AWS (`docs/aws.md`), after `terraform apply`: `experiments/aws/run-exp1-2.sh all` runs every
-setting of Experiments 1 and 2, then `terraform -chdir=deploy/terraform destroy`. For Experiment 7,
+setting of Experiments 1 and 2, and `experiments/aws/run-exp3-4-5.sh all` runs Experiments 3, 4 and 5
+(about 2.5 hours; charts with `python3 experiments/tools/charts.py 3 4 5 --aws`). Then
+`terraform -chdir=deploy/terraform destroy`. For Experiment 7,
 `experiments/07-scaling/run.sh all` changes the node count and autoscaling itself (about 80 minutes),
 then `python3 experiments/07-scaling/analyze.py` prints the tables and draws the charts.

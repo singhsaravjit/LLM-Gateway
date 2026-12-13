@@ -1,7 +1,7 @@
 # Experiment 5 — Queueing under provider rate limits
 
 Owner: Saravjit · Issue #19 · Course concept: **asynchronous messaging and backpressure**
-Status: **preliminary, local** (Nov 25). To be repeated on ECS once the AWS stack (#21, #22) exists.
+Status: **done.** Local run Nov 25; AWS run Dec 4 (see "AWS run" below).
 
 ## Question
 When offered load exceeds the provider's rate limit, how much does the overflow
@@ -84,18 +84,72 @@ Mean of 2 repeats; success rates of the two repeats were within 1 point everywhe
    queue on, while queue-off happened to fit the mock's 50 rps exactly.
    A pacer set from measured provider limits, not a fixed margin, would avoid it.
 
+## AWS run (Dec 4, 2026)
+
+Run with `experiments/aws/run-exp3-4-5.sh exp5`. Raw data, queue-depth timelines, summary
+and charts are in `results/aws/`.
+
+| | |
+|---|---|
+| Gateway | 2 ECS Fargate tasks behind the ALB; Redis as one ECS task behind an internal NLB |
+| Provider | mock, limit 50 rps, 800 ± 300 ms (as local) |
+| Queue | pacer 45 rps shared through Redis, wait timeout 30 s; configs off, on 1000, on 100 |
+| Load | from a laptop, open loop, 50 API keys, client timeout 60 s |
+| Steady runs | 25, 50, 75, 100, 150 rps for **60 s**, 1 run each |
+| Bursts | 150 rps for 5 s or 20 s, then 25 rps until 60 s (off and on 1000), 1 run each |
+
+| Load | Config | Success | 429 | 503 full | 504 timeout | p50 | p99 | Peak queue |
+|---|---|---|---|---|---|---|---|---|
+| 0.5× | off / on 1000 / on 100 | 100% / 100% / 100% | 0 | 0 | 0 | 0.83 s | 1.1 s | 0 |
+| 1× | off | 100% | 0 | – | – | 0.84 s | 1.1 s | – |
+| | on 1000 | 100% | 0 | 0 | 0 | 1.05 s | 13.5 s | 270 |
+| | on 100 | 94.2% | 0 | 175 | 0 | 1.02 s | 5.6 s | 100 |
+| 1.5× | off | **67.7%** | 1,454 | – | – | 0.83 s | 1.1 s | – |
+| | on 1000 | 58.4% | 0 | 684 | 1,189 | 1.10 s | 29.9 s | 1,001 |
+| | on 100 | 62.9% | 0 | 1,672 | 0 | 1.05 s | 5.6 s | 100 |
+| 2× | off / on 1000 / on 100 | 50.8% / 45.6% / 47.1% | 2,954 / 0 / 0 | – / 2,011 / 3,174 | – / 1,255 / 0 | | 1.1 / 30.0 / 5.7 s | |
+| 3× | off / on 1000 / on 100 | 33.9% / 32.8% / 31.5% | 5,947 / 0 / 0 | – / 4,935 / 6,169 | – / 1,116 / 0 | | 1.1 / 30.0 / 5.8 s | |
+| 5 s burst at 3× | off | 78.6% | 455 | – | – | 0.83 s | 1.1 s | – |
+| | on 1000 | **100%** | 0 | 0 | 0 | 0.96 s | 24.6 s | 474 |
+| 20 s burst at 3× | off | 51.2% | 1,953 | – | – | 0.83 s | 1.1 s | – |
+| | on 1000 | 60.0% | 0 | 1,075 | 524 | 1.03 s | 29.9 s | 1,001 |
+
+Zero upstream 429s in every run with the queue on.
+
+What the AWS run adds:
+1. **The short burst result holds:** 78.6% → **100%** success with the queue (local: 78.7% → 100%),
+   with the backlog peaking at 474 and p99 rising to 24.6 s.
+2. **Under sustained overload the queue now does slightly worse than no queue**
+   (1.5×: 67.7% off, 58.4% on 1000, 62.9% on 100). The runs are 60 s instead of 40 s,
+   so the backlog served after the load stops counts for less. What is left is the
+   pacer margin: without a queue the provider serves up to its 50 rps (67.7% ≈ 50/75),
+   with the queue every node is held to 45 rps together (60% = 45/75). The 1,000-slot
+   queue is lower still because 1,189 requests waited 30 s and timed out.
+3. **The margin also costs latency at exactly 1×.** 50 rps offered against a 45 rps pacer
+   built a backlog of 270 (p99 13.5 s), while queue off fit the mock's 50 rps exactly.
+4. **The shared pacer works across nodes on AWS:** no provider 429s reached the gateway
+   in any queued run.
+
+The recommendation does not change: use the queue for bursts, keep it small (fast 503s,
+p99 about 5.5 s), and set the pacer from the provider's measured limit so the margin
+costs less than 10% of capacity.
+
+![Success rate on AWS](results/aws/success_rate.png)
+![p99 on AWS](results/aws/p99.png)
+![Short burst on AWS](results/aws/burst_short.png)
+
 ## Worst case and base case
 - **Base case:** short bursts above the limit with quiet time after them (the 5 s burst): 100% success.
 - **Worst case:** sustained load above the limit with a large queue: requests wait the full timeout and fail anyway.
 
 ## Caveats
-- **Local, not AWS:** all processes on one 4-vCPU machine; the mock's limit is a
+- **Local run:** all processes on one 4-vCPU machine; the mock's limit is a
   simple per-second token bucket, gentler than real providers' per-minute token limits.
 - Bursts were run once; steady runs twice.
 - Runs are 40 s long, so the big queue's post-run drain flatters its success rate.
   Longer runs on AWS will show the steady state more clearly.
 
 ## Left to do (Week 3)
-- [ ] Repeat on ECS (needs #21, #22), with 3 repeats and longer runs (3–4 min).
+- [x] Repeat on ECS (Dec 4), 60 s runs, 1 run each. Not done: 3 repeats and 3 to 4 minute runs.
 - [ ] Pacer margin sweep (40 / 45 / 50 rps) to quantify the capacity-vs-429 trade-off.
 - [ ] Repeat the bursts 3×.
