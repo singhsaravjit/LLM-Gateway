@@ -45,7 +45,7 @@
 <section class="cover">
   <p class="eyebrow">CS 6650 Building Scalable Distributed Systems · Fall 2026</p>
   <h1>LLM Request Gateway</h1>
-  <p>A horizontally scalable gateway that makes LLM calls cheaper, fair and reliable.</p>
+  <p>A horizontally scalable gateway that makes LLM calls cheaper, fairer and more reliable.</p>
   <p style="margin-top:28px">Dinesh Bachchani · Kanad Motiwale · Preshit Ravindra Pimple · Saravjit Singh</p>
   <p class="small" style="color:#9fb0cc">github.com/singhsaravjit/LLM-Gateway</p>
 </section>
@@ -94,7 +94,7 @@
       </ul>
     </div>
   </div>
-  <div class="take"><b>Design rule:</b> every Redis call has a 50 ms budget and a chosen fallback. Optimizations fail open; limits choose.</div>
+  <div class="take"><b>Design rule:</b> every Redis call has a 50 ms budget and a chosen fallback. The cache and lock fail open; for rate limits we choose open or closed.</div>
 </section>
 
 <section>
